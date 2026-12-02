@@ -48,5 +48,35 @@ engineering the CPLD registers or the DSP IPC — a separate project, not starte
 
 ## Microphones
 
-The microphone ADCs are present and their drivers load, so `arecord` capture from the array is
-the next thing to test; the DSP voice pipeline itself (wake word) is out of scope.
+The microphone ADCs are present and their drivers load, but AP-side capture does not work yet.
+What was established:
+
+* The mic array is on the **TI TLV320ADC5140** (`i2c@11008000` 0x4c, 4 channels; a second SKU uses
+  the AK5704). Its mixer controls are in the card: `Ch1..Ch4 Gain / Slot Offset / Digital Capture
+  Vol / DRE / Input Config A`.
+* Signal chain (from `mendocino.c` / `mt8519-afe-pcm.c`): ADC -> `ETDM1_IN` (I2S input, the ADC is
+  bit-clock master, `SND_SOC_DAIFMT_CBM_CFM`) -> AFE interconnect (`O26 I32`, `O27 I33`,
+  `O28 I34` switches) -> memif `UL9`/`UL8`; a second route feeds `UL1` through the `Multi_In` mux
+  (`UL1 Mux`, `Multi_In_Bck/Lrck/Sdata*` selectors).
+* FireOS's own `system/vendor/etc/mixer_paths.xml` (mounted read-only from `system_a`) contains the
+  exact capture path, `normal-capture builtin-mic-ti`:
+
+  ```
+  O26 I32 Switch=1, O27 I33 Switch=1, O28 I34 Switch=1, ADC Reset A=1,
+  Ch1 Slot Offset A=1, Ch2=0, Ch3=2, Ch4=3,
+  Ch1..Ch4 Gain A=14, Ch1..Ch3 Digital Capture Vol A=201, Ch4=0
+  ```
+
+* Applying that path makes `arecord -D hw:0,9 -f S16_LE -c4 -r48000` **run** (768 000 bytes per
+  2 s, i.e. the DMA works) but every sample is **zero**: `ETDM1_IN` is never started
+  (`dmesg` shows no `etdm1_startup`), so the ADC is not clocked and there is no data.
+* `MT8519_XA_CAPTURE_Enable=1` (the vendor's hostless path) fails with
+  `afe_hostless_pcm_open hostless pcm open fail err:-19`, and `HOSTLESS_VA` / `VA_Capture` open
+  with `No such device` — those are the ADSP-side PCMs.
+
+Conclusion: in FireOS the ADC is clocked by the **DSP** (the path above is the DSP's feed), and the
+AP gets microphones through the ADSP PCMs (`ADSP_PCM_PLAYBACK`, `HOSTLESS_VA`, `VA_Capture`). The
+AFE/card driver is built into the signed kernel, so the FE->BE start cannot be forced from
+userspace. Capturing microphones therefore needs the tinysys/ADSP firmware loaded and the IPC
+protocol spoken — a separate project.
+
