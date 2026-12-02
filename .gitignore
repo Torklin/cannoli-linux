@@ -1,0 +1,8 @@
+# local artefacts
+*.log
+*.squashfs
+*.img
+*.ko
+keys/
+*.pem
+*.key

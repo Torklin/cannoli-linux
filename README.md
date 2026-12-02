@@ -1,0 +1,47 @@
+# cannoli-linux
+
+Running **Alpine Linux** on an **Amazon Echo Dot 5 (cannoli, MediaTek MT8519BAAV)** with the
+**stock, signed Amazon kernel** (`5.4.86-ab0013323246848`). No kernel replacement, no unlocked
+bootloader: the ramdisk boots the original boot image and switches root to a squashfs on slot B.
+
+## Status
+
+| Feature | State |
+|---|---|
+| Boot (slot B, stock signed kernel) | works |
+| Speaker output (TAS2764 over AFE/DPCM) | works |
+| Bluetooth A2DP **sink**: SBC, AAC, aptX, aptX HD | works |
+| Bluetooth bonds surviving reboot | works (stored on the `userdata` UBIFS volume) |
+| SSH (dropbear, key-only) | works |
+| Temperature (5 NTC thermistors via hwmon) | works, calibration pending |
+| Ambient light (`tsl2540`) | device tree present, not wired up yet |
+| LDAC sink | **not working** (see `docs/bluetooth.md`) |
+| Ultrasonic presence / tap-to-snooze | not started (needs reverse engineering of CPLD/NNA) |
+
+## Layout
+
+```
+docs/     findings and procedures
+scripts/  files that live on the device (init scripts, ALSA config, helpers)
+```
+
+## Related projects
+
+* [TECHO5](https://github.com/Gamer92000/cannoli-os-builder) — the toolchain used to build the
+  rootfs image, cross-compile kernel modules and flash slot B. This repository only contains the
+  Linux-side work (configuration, drivers setup, notes) and expects that toolchain for flashing.
+
+## Hardware notes
+
+* SoC: MediaTek MT8519BAAV, 4x Cortex-A55, armv7 userspace (the stock kernel is 32-bit).
+* Audio: MT8519 AFE (DPCM) -> TAS2764 amplifier.
+* BT: MT7663 combo, exposed through the vendor `btmtksdio.ko` as `/dev/stpbt` (raw H4).
+* The stock kernel has `CONFIG_BT` disabled, so the BT core is loaded as modules built against
+  the very same kernel with CRC versioning checks.
+* Root filesystem is a read-only squashfs; writable state lives in tmpfs (`/var`) or on the
+  `userdata` UBI volume.
+
+## License
+
+MIT for the contents of this repository. Kernel modules, firmware and Amazon boot images are
+**not** part of it.
