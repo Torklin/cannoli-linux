@@ -1,0 +1,15 @@
+# /etc/wpa_supplicant.conf on the device — template.
+# The control socket lives in /tmp because the root filesystem is read-only.
+ctrl_interface=/tmp/wpa_supplicant
+update_config=1
+
+network={
+	ssid="YourNetwork"
+	psk="YourPassword"
+}
+
+# Open hotspot (handy for the first boot or for recovery without a router).
+network={
+	ssid="PhoneHotspot"
+	key_mgmt=NONE
+}
