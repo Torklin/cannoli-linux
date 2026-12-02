@@ -30,6 +30,8 @@ Documentation index:
 * `docs/audio.md` — why the speaker needs the `O04 I40 Switch` and a 48 kHz plug.
 * `docs/bluetooth.md` — BT core as modules, `stpbt` -> `vhci` bridge, BlueZ/bluealsa, codecs,
   bonds on `userdata`, and the LDAC negative result.
+* `docs/bt-modules.md` — how the BT core is built against the stock signed kernel so that every
+  symbol CRC matches (the long part); runnable builders live in `tools/`.
 * `docs/sensors.md` — which temperature sensors actually exist, ambient light, CPLD/NNA notes.
 * `docs/network.md` — Wi-Fi bring-up (vendor `wlan_mt7663_sdio`), `wpa_supplicant`, DHCP.
 * `docs/flashing.md` — slot B, preloader/fastboot, squashfs requirements.
