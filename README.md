@@ -36,6 +36,9 @@ Documentation index:
 * `docs/network.md` — Wi-Fi bring-up (vendor `wlan_mt7663_sdio`), `wpa_supplicant`, DHCP.
 * `docs/flashing.md` — slot B, preloader/fastboot, squashfs requirements.
 * `docs/ssh.md` — dropbear, key-only access.
+* `docs/uboot-bypass.md` — research: disabling the FIT signature checks in U-Boot so a
+  self-built kernel can boot (`tools/uboot-noverify.py`). **Not used by this project** —
+  kept for the case a feature needs a kernel change instead of modules.
 
 ## Related projects
 
