@@ -1,0 +1,57 @@
+# LDAC: where it stands
+
+Status: **LDAC is negotiated but no audio is produced.** Everything else in the A2DP sink works
+(SBC, AAC, aptX, aptX HD), so this document records exactly how far LDAC gets and what is left.
+
+## What works
+
+* PipeWire 1.6.8 (Alpine packages, installed under `/var/pw` for experiments) registers
+  `/MediaEndpoint/A2DPSink/ldac`, and the phone lists LDAC as a selectable codec.
+* The phone **configures** LDAC and BlueZ creates the transport:
+  `/org/bluez/hci0/dev_.../sepN/fdN`, `Codec: 255`, `State: active`,
+  `Configuration: 2d 01 00 00 aa 00 04 01` (Sony vendor `0x012D`, LDAC `0x00AA`, then the
+  frequency/channel-mode bytes).
+* PipeWire acquires the transport and writes to `hw:0,1` (`/proc/asound/.../status` shows
+  `RUNNING`, owner is pipewire), the AFE switch `O04 I40` is on, the amp reports no fault.
+* The same phone plays LDAC **fine on headphones** — the phone side is not the problem.
+
+## What does not
+
+No media frames reach the codec. This was proven by instrumenting the plugin
+(`LDACDBG` logs in `codec_start_decode()` / `codec_decode()`): the functions are never called,
+while the graph is running and the transport is active.
+
+The same symptom appeared with **bluez-alsa**: it registered `A2DP/LDAC/sink/1,2`, the transport
+went active, and the bluealsa PCM returned **0 bytes** at 48, 88.2 and 96 kHz. Two independent
+audio stacks behaving identically means the problem sits below the audio stack (A2DP stream or the
+HCI bridge), not in the decoder.
+
+## Fixes that were needed and are worth keeping
+
+1. **MTU clamp.** PipeWire calls `codec->init(..., transport->write_mtu)` *before* the MTU is
+   known, so LDAC's encoder init got `mtu = 0` and failed with `LDACBT_ERR_ILL_MTU_SIZE`. The
+   plugin now clamps `mtu < 679 → 679`.
+2. **Decoder prototypes.** Alpine's `libldac-dev` header has the encoder API only; the plugin was
+   compiled with implicit declarations for `ldacBT_init_handle_decode` / `ldacBT_decode`. Build it
+   with Sony's header from open-vela (`ldac-header`), which declares the decoder, and link
+   `libldacBT_dec.so.2` built from `github.com/open-vela/external_libldac`.
+3. **Frequency range.** hw:0,1 runs at 48 kHz only; the phone picked 88.2 kHz. The advertised LDAC
+   capabilities are now restricted to 44.1/48 kHz.
+4. **Opus must be dropped**, otherwise Android picks Opus over LDAC.
+   `bluez5.codecs = [ sbc aac aptx aptx_hd ldac ]` in WirePlumber's `monitor.bluez.properties`.
+5. **Only one A2DP host at a time**: with bluealsa running, PipeWire's endpoints lose the race and
+   the phone connects to bluealsa instead — testing LDAC requires bluealsa to be stopped.
+
+## Next steps
+
+1. **See the traffic.** `hci_vhci` on this kernel does not create `/dev/vhmon`, and `btbridge`
+   (which relays `/dev/stpbt` ⇄ `/dev/vhci`) is a binary without sources, so `btmon`-style tracing
+   is unavailable. Options: obtain the bridge's source and log packet types, or put a USB Bluetooth
+   dongle on a PC and use it as a reference LDAC sink (a phone that plays LDAC into that sink
+   proves the phone transmits).
+2. **Suspect: the bridge's throughput.** aptX HD (≈576 kbit/s) passes, LDAC (≈990 kbit/s) does not;
+   the bridge is a userspace relay over SDIO, so dropped/late ACL packets are plausible. The bridge
+   currently logs no drops, which is why this is not proven yet.
+3. **Check the LDAC capability bytes** against AOSP's `a2dp_vendor_ldac_build_codec_caps()`: the
+   structure is vendor id (4), codec id (2), frequency mask (1), channel-mode mask (1) — the phone
+   accepted our configuration, so this is the least likely remaining cause.
