@@ -49,12 +49,13 @@ instead, so that the package database stays consistent.
 | `/usr/local/bin/stream48.py` | streams channel 0 at 48 kHz to the wake-word host |
 | `/usr/local/bin/wake.sh` | wake feedback: ring blue, chime, fade out (see `docs/wakeword.md`) |
 | `/usr/local/bin/tempmon.sh` | temperature logger / threshold action (see `docs/sensors.md`) |
+| `/usr/local/bin/wifi-watchdog.sh` | keeps `wlan0` associated and addressed (see `docs/network.md`) |
 | `/lib/modules/techo5/bt/*.ko` | `bluetooth`, `hci_vhci`, `rfcomm`, `ecdh_generic`, `ecc` (see `docs/bt-modules.md`) |
 | `/lib/modules/techo5/cannoli_hwfixup.ko` | releases the ADC reset regulator, brings up amp and ring (from TECHO5) |
 | `/usr/var/lib/bluealsa` | writable-ish path bluealsa wants for its storage (on the read-only root it just silences the warnings) |
 | `/root/.ssh/authorized_keys` | the one key allowed to log in |
 
-`inittab` starts five bring-up scripts before `rcS`; they are backgrounded because each takes
+`inittab` starts six bring-up scripts before `rcS`; they are backgrounded because each takes
 seconds and the getty must not wait:
 
 ```
@@ -63,6 +64,7 @@ seconds and the getty must not wait:
 ::sysinit:/bin/sh -c '/etc/tap-start.sh >>/tmp/tapd.log 2>&1 &'
 ::sysinit:/bin/sh -c '/etc/ssh-start.sh >/dev/null 2>&1 &'
 ::sysinit:/bin/sh -c '/etc/bt-start.sh >/dev/null 2>&1 &'
+::sysinit:/bin/sh -c '/usr/local/bin/wifi-watchdog.sh >/dev/null 2>&1 &'
 ```
 
 `tap-start.sh` waits up to 30 s for `4-004c` to appear, so its position relative to `mic-start.sh`

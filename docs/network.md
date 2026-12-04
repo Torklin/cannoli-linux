@@ -83,3 +83,35 @@ ip -4 addr show wlan0
 cat /proc/net/wireless
 cat /tmp/start.log          # mt76-start.sh log
 ```
+
+## The link drops, and nothing notices
+
+The MediaTek link goes away on its own every 20-30 minutes. On a read-only rootfs nothing picks it
+back up: `wpa_supplicant` keeps running against a dead association, no DHCP client stays around to
+renew the lease, and the unit silently disappears from the network until it is rebooted. Power save
+is part of the story, so it is turned off.
+
+`scripts/wifi-watchdog.sh` closes the hole. Every 10 s it checks, in order:
+
+| symptom | action |
+|---|---|
+| `wlan0` does not exist | re-run `/etc/mt76-start.sh` (driver + firmware handshake) |
+| `iw dev wlan0 link` is not `Connected` | restart `wpa_supplicant`, then renew the lease |
+| associated but no IPv4 address | `udhcpc -i wlan0` |
+| gateway unreachable twice in a row | re-associate, then renew the lease |
+
+It also re-asserts `iw dev wlan0 set power_save off` on every pass, because that is what makes the
+link idle out in the first place.
+
+Start it from `inittab` next to the other bring-up scripts:
+
+```
+::sysinit:/bin/sh -c '/usr/local/bin/wifi-watchdog.sh >/dev/null 2>&1 &'
+```
+
+The log is `/tmp/wifi-watchdog.log`. One cosmetic failure remains: `udhcpc` cannot rewrite
+`/etc/resolv.conf` on the read-only root, but that path is a symlink to `/tmp/resolv.conf` and the
+image already ships working nameservers, so name resolution works anyway.
+
+Verified on the unit by killing `wpa_supplicant`: the watcher noticed within one pass, re-associated
+and took the same lease back in about 20 seconds.
