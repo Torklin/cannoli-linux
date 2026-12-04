@@ -1,0 +1,100 @@
+# Handoff — state of the port and what comes next
+
+## What this is
+
+Alpine Linux on an **Echo Dot 5 (`cannoli`, MT8519BAAV)** running the **stock signed kernel**
+(`5.4.86-ab0013323246848`), slot B. Repo: `github.com/Torklin/cannoli-linux` (private). Docs:
+`audio.md`, `bluetooth.md`, `bt-modules.md`, `sensors.md`, `network.md`, `flashing.md`, `ssh.md`,
+`rootfs.md`, `release.md`, `ldac.md`, `tap.md`, `wakeword.md`, `led.md`.
+
+## Working today
+
+* **Sound** — AFE/DPCM fix, `pcm.speaker` at 48 kHz, mixer `O04 I40 Switch`, speaker volume
+  `numid=74` (−12 dB = 176).
+* **Bluetooth** — `btbridge` (HCI over `/dev/stpbt` → `/dev/vhci`), `bluealsa` A2DP sink with SBC,
+  AAC, aptX, aptX HD; `btplay` loops the captured stream to the speaker.
+* **Microphones** — TLV320ADC5140 (bind `4-004c`), `hw:0,8`, 4 ch 48 kHz, ch1–3 live.
+* **Tap gestures** — `tapd.py` counts 1/2/3 taps (10 ms windows, peak + rise + HF ratio,
+  150 ms refractory, 900 ms series window) and runs an action (mute / HA webhook / command).
+* **Wake word "Alexa"** — openWakeWord `alexa` on a host, fed by `stream48.py`; **the capture runs
+  at half speed** (1 kHz tone arrives as 498 Hz), corrected with `x[::2]` then 48k→16k. After the
+  fix the model scores 0.90–1.00 and `wake.sh` lights the ring and plays a chime.
+
+## Open work, in priority order
+
+### 1. The LED ring (in progress — the "correct" route)
+
+The SCP co-processor owns the ring: writes to `/sys/class/leds/lp5036:*` are visible for a fraction
+of a second and are then repainted (51 Hz of writes gives a red/blue flicker; unbinding `lp50xx`
+does not stop it). See `docs/led.md` for the full evidence and the FireOS animation catalogue.
+
+Where it stands:
+
+* transport `/dev/tinysys_ipc_0..2` (driver `drivers/soc/mediatek/tinysys_ipc.c`);
+* AP stack: `libace_ledmgr.so` → `libamf.so` → `libace_aipc.so`;
+* SCP firmware (`/dev/ubi0_16`, `images/kernel-1`, 199 104 bytes) is linked at **base 0** and
+  disassembles cleanly with **`llvm-mc -disassemble -triple=riscv32 -mattr=+c`** (capstone desyncs
+  on RVC); helper: `tools/scp-dis.sh <start> <count>`;
+* `aceLedMgr` API offsets are listed in `docs/led.md`; the AMF parsing code sits around `0x1c700`
+  and checks a header length against 6 before calling a handler.
+
+Next step: read the code around `0x1c700` to the dispatch (the `jalr` on a command index), write
+down the header layout and command IDs, then send `aceLedMgr_stopAllAnimations` (0x2bc87) through
+`/dev/tinysys_ipc_*`. After that the ring is ours and FireOS's animagic frames can be replayed.
+
+Dead ends already checked: running FireOS's own `aipc-probe`/`ledctrl_aipc` under musl or in a
+chroot with the extracted bionic linker segfaults (the image has no `ld.config.txt` and no Android
+runtime); `libhybris` is for drivers, not executables.
+
+### 2. Wi-Fi stability
+
+The link drops every 20–30 minutes, which breaks long transfers (a 7 MB push died twice). Worth
+disabling power save and adding a watchdog that restarts `wpa_supplicant`/`udhcpc` when the
+association is lost. A `reboot` always restores it, and the board boots slot B by default now.
+
+### 3. HFP calls
+
+The rebuilt `bluetoothd` (5.86, `--disable-hfp`, `--localstatedir=/var`) plus
+`bluealsa -p a2dp-sink -p hfp-hf` registers the HF profile and the phone shows calls, but a SCO
+link never appears; a SCO bridge (`arecord … PROFILE=sco` ⇄ speaker, mics ⇄ SCO) and AEC are still
+needed. Not baked into the image yet.
+
+### 4. LDAC
+
+Documented in `docs/ldac.md`: the phone negotiates LDAC (`Codec: 255`, transport `active`) but no
+media packets reach the host — proven by an instrumented `btbridge` (only 27–81 byte signalling
+packets). Both PipeWire and bluealsa show the same, so the block is below the audio stack (the
+controller/firmware). Not solvable in userspace as far as this port has got.
+
+### 5. Web panel + LLM (idea, not started)
+
+A small FastAPI service on the board (or on a server, with a thin agent on the board): device status,
+Bluetooth, tap table, ring, Home Assistant connection, LLM endpoint, Wyoming satellite. References:
+`Gamer92000/echo-dot-assist` (settings page `:28931`), `aslater3/LibreEcho` (control centre `:8080`),
+`HuskerMinion/techo5`, `rhasspy/wyoming-satellite`.
+
+## Infrastructure
+
+* Laptop `192.168.88.238` (user `krivoboba`), HTTP server for pushing files:
+  `cd ~/linuximg && python3 -m http.server 8777 --bind 192.168.88.238` → `http://192.168.88.238:8777/bt/`.
+* Board `root@192.168.88.120`, key `~/boardkey`; serial console on `/dev/ttyACM0` via
+  `~/linuximg/console.py @script` (run it with `sudo`; it holds the port, so kill it before
+  preloader work).
+* Helpers in `D:\projects\cartridj\tmp\`: `rsh.py` (run on the laptop), `rput.py`, `rget.py`;
+  `RSH_PASS` for sudo.
+* Power: HA host `ssh -p 8080 krivoboba@77.75.8.24`, `python3 /tmp/power.py off|on` — **polarity is
+  inverted**: `off` powers the unit *on*, `on` powers it *off*.
+* Stock images extracted from Amazon's OTA (`update-kindle-cannoli-NS6575_user_8349_*.bin`, a zip
+  with `payload.bin`) with `payload_dumper`: `~/ota/stock/{boot,uboot,system}.img`.
+
+## Flashing rules (learned the hard way)
+
+* Only `system_b` is written; never touch `uboot_*`/`boot_*` for routine updates.
+* `fastboot set_active b` **does not switch slots** on this unit; slot B is reached with the
+  `select-b` payload and then a plain `fastboot reboot`. The unit now boots slot B by default.
+* Slot A's FIT config (`cannoli-pvt-aluminum`) has **no ramdisk property** — a Linux image flashed
+  into `boot_a` starts and dies in a 30 s watchdog loop.
+* A 90 MB `system_b` must be written **first** and in 4 MiB pieces (`fastboot -S 4M`); the watchdog
+  otherwise kills the write (`Status read failed (No such device)`), leaving a half-written volume.
+* One `fastboot` at a time: a stray process from an earlier attempt holds the USB device.
+* A boot loop is not fatal: every cold boot reopens the preloader window for about a second.
