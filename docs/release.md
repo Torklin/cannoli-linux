@@ -31,6 +31,9 @@ gh release create v0.1 rootfs.squashfs SHA256SUMS \
 Or on the web: *Releases → Draft a new release → tag `v0.1`*, attach `rootfs.squashfs` and
 `SHA256SUMS`, paste the notes.
 
+`RELEASE_NOTES.md` is the `--notes-file`: it describes the build being published, so keep it in
+step with the docs before tagging.
+
 ## Release notes template
 
 ```markdown
@@ -38,14 +41,18 @@ Alpine Linux on the Amazon Echo Dot 5 (cannoli, MT8519BAAV), stock signed kernel
 
 Working:
 - speaker output (AFE/DPCM fix, 48 kHz plug, −12 dB digital volume)
+- microphone array: 4 channels at 48 kHz on hw:0,8, channels 1–3 live
+- tap gestures (acoustic, 1/2/3 taps) and the wake word "Alexa" via openWakeWord on a host
 - Bluetooth A2DP sink: SBC / AAC / aptX / aptX HD (BlueZ 5.86 + bluealsa)
 - bonds and the trusted flag survive reboots (userdata UBIFS)
 - SSH (dropbear, key-only) over Wi-Fi
 - temperature: five NTC channels via hwmon
 
 Not working / not started:
-- LDAC sink (no usable open decoder; see docs/bluetooth.md)
-- microphone capture (the AFE uplink route still has to be found)
+- LED ring: owned by the SCP firmware, Linux writes are repainted (see docs/led.md)
+- LDAC sink: negotiated, but no frames reach the host — the block is below the audio stack
+  (see docs/ldac.md)
+- HFP calls: the HF profile registers, but no SCO link appears
 - ultrasonic presence and tap-to-snooze (vendor DSP/NNA, needs RE)
 
 Asset: rootfs.squashfs — flash to slot B:
