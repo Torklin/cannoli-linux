@@ -73,7 +73,14 @@ Reverse the SCP protocol — the right fix, and a multi-session job:
 4. **Frames.** The animagic files in the stock image are plain frame data and can be replayed.
 
 The SCP image from `/dev/ubi0_16` (`images/kernel-1`, 199 104 bytes) is readable and disassembles
-with capstone (`CS_ARCH_RISCV`, `CS_MODE_RISCV32`). The `aceLedMgr` API is all in there:
+with capstone (`CS_ARCH_RISCV`, `CS_MODE_RISCV32`) — but capstone desyncs on the compressed (RVC)
+instructions here, so `llvm-mc -disassemble -triple=riscv32 -mattr=+c` is the tool to use; it
+produces clean code. The image is linked at **base 0**, so a string at file offset 0x2d35b is
+addressed as `0x2d35b`; taking the first `lui`/`addi` pair that materialises a string address lands
+on the function that logs with it. The AMF code sits around `0x1c700` (it logs with the
+`amf_decode_hdr` string) and the ring code is in the same image.
+
+The `aceLedMgr` API is all in there:
 
 ```
 0x26d15 aceLedMgr_init                      0x2c8df aceLedMgr_getLedState
