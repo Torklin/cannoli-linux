@@ -72,7 +72,11 @@ Gotchas:
 
 `scripts/btplay.sh` loops `arecord -D bluealsa:DEV=<phone>,PROFILE=a2dp | aplay -D speaker`.
 A2DP has no "start" event worth hooking here, so the loop simply retries; when the phone starts
-streaming, the bluealsa PCM appears and the pipeline connects.
+streaming, the bluealsa PCM appears and the pipeline connects. The phone address is not hardcoded:
+`btplay.sh` reads it from BlueZ (`dev_AA_BB_CC_DD_EE_FF` in the object path, so it follows whatever
+phone is paired) and waits at boot until one appears; `/etc/btplay.conf` can pin `PHONE=` when
+several phones are paired. It must not be derived from `/var/lib/bluetooth`, which is the whole
+userdata UBIFS and also contains Android directories.
 
 ## LDAC — negative result
 
