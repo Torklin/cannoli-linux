@@ -3,9 +3,9 @@
 ## What this is
 
 Alpine Linux on an **Echo Dot 5 (`cannoli`, MT8519BAAV)** running the **stock signed kernel**
-(`5.4.86-ab0013323246848`), slot B. Repo: `github.com/Torklin/cannoli-linux` (private). Docs:
-`audio.md`, `bluetooth.md`, `bt-modules.md`, `sensors.md`, `network.md`, `flashing.md`, `ssh.md`,
-`rootfs.md`, `release.md`, `ldac.md`, `tap.md`, `wakeword.md`, `led.md`.
+(`5.4.86-ab0013323246848`), slot B. Repo: `github.com/Torklin/cannoli-linux` (private). The
+documentation index — one line per document — is in `README.md`; `rootfs.md` is the map of what
+lands where on the device.
 
 ## Working today
 
