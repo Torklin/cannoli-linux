@@ -72,11 +72,31 @@ Reverse the SCP protocol — the right fix, and a multi-session job:
    by cross-referencing the RISC-V image.
 4. **Frames.** The animagic files in the stock image are plain frame data and can be replayed.
 
+The SCP image from `/dev/ubi0_16` (`images/kernel-1`, 199 104 bytes) is readable and disassembles
+with capstone (`CS_ARCH_RISCV`, `CS_MODE_RISCV32`). The `aceLedMgr` API is all in there:
+
+```
+0x26d15 aceLedMgr_init                      0x2c8df aceLedMgr_getLedState
+0x2775c aceLedMgr_getMaxActiveAnimationCount 0x2d117 aceLedMgr_getActiveAnimations
+0x284cb aceLedMgr_setBrightness             0x2da39 aceLedMgr_setBeamHeading
+0x2897a aceLedMgr_getNumLeds                0x2df74 aceLedMgr_deinit
+0x28e42 aceLedMgr_setAnimationBlendingAllowed 0x2df90 aceLedMgr_stopAnimation
+0x2b34a aceLedMgr_getBrightness             0x2dfc0 aceLedMgr_updateAnimationData
+0x2b7bf aceLedMgr_stopAnimation             0x2dfde aceLedMgr_updateLedConfig
+0x2bc87 aceLedMgr_stopAllAnimations         0x2e489 aceLedMgr_startAnimationWithConfig
+0x2c062 aceLedMgr_getBeamHeading            0x2ecb2 aceLedMgr_startAnimation
+0x2d35b amf_decode_hdr                      0x28571 animagic
+```
+
+`aceLedMgr_stopAllAnimations` is the call that would hand the ring back.
+
 A shortcut worth trying first: run FireOS's own tools (`aipc-probe`, `ledctrl_aipc`) instead of
 writing a client. They are bionic binaries (`INTERP=/system/bin/linker`); with `patchelf` their
-interpreter can point at an extracted linker, but they segfault under musl, and a chroot needs a
-real `/system` (the rootfs is read-only, so mount a tmpfs there from the serial console first).
-That is where this stopped.
+interpreter can point at an extracted linker and the whole `/system` tree can be bind-mounted from
+the serial console, but they segfault even inside that chroot (tried: 67 libs, correct
+interpreter, `/dev`, `/proc`, `/sys` bound). Debugging bionic under this musl userland is its own
+project, so the protocol route is the one to take.
 
 Until then the ring keeps its firmware animation; the wake-word feedback is the chime (see
 `docs/wakeword.md`), and the red flash works only while the writes are faster than the repaint.
+
