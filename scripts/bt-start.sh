@@ -44,4 +44,5 @@ hciconfig hci0 class 0x240405 >/dev/null 2>&1
 setsid sh -c 'while true; do echo y; sleep 0.3; done | bluetoothctl --agent NoInputNoOutput --timeout 86400' \
 	>/tmp/agent.log 2>&1 </dev/null &
 
-[ -n "$PHONE" ] && PHONE="$PHONE" setsid /usr/local/bin/btplay.sh >/tmp/btplay.log 2>&1 </dev/null &
+# btplay.sh finds the bonded phone itself unless PHONE is exported here
+PHONE="$PHONE" setsid /usr/local/bin/btplay.sh >/tmp/btplay.log 2>&1 </dev/null &
