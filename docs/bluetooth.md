@@ -174,12 +174,32 @@ With the bridge running (UL5 -> `pcm.speaker`, mics -> DL6):
 So either the controller expects a PCM format other than the AFE's fixed I2S/16 bit master, or the
 stream is still coded (CVSD / mSBC) rather than decoded PCM.
 
+A listening test on the recording settled one thing: **all three readings are hiss and crackle** —
+the left slot as 16 bit linear, the right slot, and the left slot decoded as a CVSD bit stream. So the
+voice is not in a form this port can interpret yet. What the recording does show is that the data is
+*related* to the call (a 5 Hz speech-rate envelope in the left slot, and speech-band energy), which
+points at a frame-format mismatch rather than a dead interface. Two remaining candidates:
+
+* the controller's PCM frame differs from the AFE's `I2S / 16 bit / AFE master` (slot width, frame
+  sync position, or the chip expecting to be master) — which would garble the downlink and leave the
+  uplink dead exactly as observed;
+* the stream is coded at a width this recording does not expose (8 bit words, mSBC).
+
+Both need the controller's PCM configuration, which is what `btmtk_sdio_set_audio` /
+`btmtk_sdio_send_audio_slave` write when they are handed a `cmd`; with no `cmd` they apply "default
+PCM setting" and that default does not match the AFE. On the AFE side the format is not negotiable
+without a kernel change: the machine driver pins `I2S | NB_NF | CBS_CFS`.
+
 ### Next
 
 1. Reverse the audio configuration the driver accepts (`btmtk_sdio_set_audio`,
    `btmtk_sdio_send_audio_slave`, the `cmd` structure behind the `/dev/stpbt` ioctl) and pass
-   explicit PCM parameters instead of the defaults.
-2. In parallel, test whether the PCM stream is coded: decode it as CVSD (64 kbit/s) and as mSBC and
-   compare with a recording.
-3. If the format can be matched, HFP becomes a userspace bridge plus a mixer state, and can go into
-   the image and `inittab`.
+   explicit PCM parameters instead of the defaults — the controller has to be made an I2S / 16 bit
+   slave of the AFE.
+2. If it turns out the controller wants the AFE as the PCM slave instead, the machine driver's fixed
+   `I2S | NB_NF | CBS_CFS` becomes a wall: that is a kernel change, and the kernel is the stock
+   signed one, which would end this route rather than slow it down.
+3. With the format matched, HFP becomes a userspace bridge plus a mixer state and can go into the
+   image and `inittab`.
+4. The recording used here is `/tmp/dl_live.raw` on the unit (8 kHz / 16 bit stereo, as captured from
+   `hw:0,7`); a second call with the same setup is enough to re-test a new interpretation.
