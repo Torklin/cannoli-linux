@@ -54,19 +54,24 @@ instead, so that the package database stays consistent.
 | `/usr/var/lib/bluealsa` | writable-ish path bluealsa wants for its storage (on the read-only root it just silences the warnings) |
 | `/root/.ssh/authorized_keys` | the one key allowed to log in |
 
-`inittab` gains five lines; they are backgrounded because each takes seconds and the getty must not
-wait:
+`inittab` starts five bring-up scripts before `rcS`; they are backgrounded because each takes
+seconds and the getty must not wait:
 
 ```
 ::sysinit:/bin/sh -c '/etc/mt76-start.sh >/dev/null 2>&1 &'
+::sysinit:/bin/sh -c '/etc/mic-start.sh >/dev/null 2>&1 &'
+::sysinit:/bin/sh -c '/etc/tap-start.sh >>/tmp/tapd.log 2>&1 &'
 ::sysinit:/bin/sh -c '/etc/ssh-start.sh >/dev/null 2>&1 &'
 ::sysinit:/bin/sh -c '/etc/bt-start.sh >/dev/null 2>&1 &'
-::sysinit:/bin/sh -c '/etc/mic-start.sh >/dev/null 2>&1 &'
-::sysinit:/bin/sh -c '/etc/tap-start.sh >/dev/null 2>&1 &'
 ```
 
-`tap-start.sh` itself waits up to 30 s for `4-004c` to appear, so it does not matter which of the
-last two starts first.
+`tap-start.sh` waits up to 30 s for `4-004c` to appear, so its position relative to `mic-start.sh`
+does not matter; the detector logs to `/tmp/tapd.log`.
+
+`scripts/` is the source for the files above: a change there needs a rebuild and a reflash. On the
+currently flashed image `stream48.py`, `wake.sh` and `tempmon.sh` are not present yet — they are the
+newest additions — and the copies of `asound.conf`, `bt-start.sh`, `btplay.sh`, `dbus-bt.conf` and
+`ssh-start.sh` predate the cleanup of those scripts.
 
 ## Writable state
 
