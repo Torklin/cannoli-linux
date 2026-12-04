@@ -40,20 +40,33 @@ instead, so that the package database stays consistent.
 | `/etc/dbus-bt.conf` | minimal system bus config, socket `unix:path=/tmp/dbus/system_bus_socket` |
 | `/etc/wpa_supplicant.conf` | Wi-Fi networks (see `docs/network.md`) |
 | `/etc/bluetooth/main.conf` | BlueZ config from the package |
+| `/etc/mic-start.sh` | binds the ADC and applies the capture mixer path (see `docs/sensors.md`) |
+| `/etc/tap-start.sh` | waits for the ADC to be bound, then execs `tapd.py` |
 | `/usr/local/bin/btbridge` | `/dev/stpbt` ⇄ `/dev/vhci` bridge (from TECHO5) |
 | `/usr/local/bin/btplay.sh` | `arecord` from bluealsa → `aplay -D speaker` |
+| `/usr/local/bin/micrec.sh` | `arecord -D hw:0,8`, 4 channels / 48 kHz |
+| `/usr/local/bin/tapd.py` | acoustic tap detector (see `docs/tap.md`) |
+| `/usr/local/bin/stream48.py` | streams channel 0 at 48 kHz to the wake-word host |
+| `/usr/local/bin/wake.sh` | wake feedback: ring blue, chime, fade out (see `docs/wakeword.md`) |
+| `/usr/local/bin/tempmon.sh` | temperature logger / threshold action (see `docs/sensors.md`) |
 | `/lib/modules/techo5/bt/*.ko` | `bluetooth`, `hci_vhci`, `rfcomm`, `ecdh_generic`, `ecc` (see `docs/bt-modules.md`) |
+| `/lib/modules/techo5/cannoli_hwfixup.ko` | releases the ADC reset regulator, brings up amp and ring (from TECHO5) |
 | `/usr/var/lib/bluealsa` | writable-ish path bluealsa wants for its storage (on the read-only root it just silences the warnings) |
 | `/root/.ssh/authorized_keys` | the one key allowed to log in |
 
-`inittab` gains three lines; they are backgrounded because each takes seconds and the getty must not
+`inittab` gains five lines; they are backgrounded because each takes seconds and the getty must not
 wait:
 
 ```
 ::sysinit:/bin/sh -c '/etc/mt76-start.sh >/dev/null 2>&1 &'
 ::sysinit:/bin/sh -c '/etc/ssh-start.sh >/dev/null 2>&1 &'
 ::sysinit:/bin/sh -c '/etc/bt-start.sh >/dev/null 2>&1 &'
+::sysinit:/bin/sh -c '/etc/mic-start.sh >/dev/null 2>&1 &'
+::sysinit:/bin/sh -c '/etc/tap-start.sh >/dev/null 2>&1 &'
 ```
+
+`tap-start.sh` itself waits up to 30 s for `4-004c` to appear, so it does not matter which of the
+last two starts first.
 
 ## Writable state
 
