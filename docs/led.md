@@ -94,8 +94,10 @@ A shortcut worth trying first: run FireOS's own tools (`aipc-probe`, `ledctrl_ai
 writing a client. They are bionic binaries (`INTERP=/system/bin/linker`); with `patchelf` their
 interpreter can point at an extracted linker and the whole `/system` tree can be bind-mounted from
 the serial console, but they segfault even inside that chroot (tried: 67 libs, correct
-interpreter, `/dev`, `/proc`, `/sys` bound). Debugging bionic under this musl userland is its own
-project, so the protocol route is the one to take.
+interpreter, `/dev`, `/proc`, `/sys` bound). The image carries no `ld.config.txt` at all
+(`/system/etc` holds only `public.libraries*.txt`), so the missing piece is Android's own runtime
+(`/dev/__properties__`, the property area that `init` creates), not a linker config. Debugging
+bionic under this musl userland is its own project, so the protocol route is the one to take.
 
 Until then the ring keeps its firmware animation; the wake-word feedback is the chime (see
 `docs/wakeword.md`), and the red flash works only while the writes are faster than the repaint.
