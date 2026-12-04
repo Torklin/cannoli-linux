@@ -99,3 +99,87 @@ So on Alpine's packages LDAC cannot be a sink. The working maximum is **aptX HD*
 `ldacBT-dec`, which is why the codec is deliberately **not** advertised in `bt-start.sh`: if it
 is, phones negotiate LDAC and then hang (the player clock crawls because nobody drains the
 stream).
+
+## HFP calls — where the voice goes
+
+Status: HFP signalling works, the voice does **not** reach the host over HCI. The controller puts it
+on the PCM interface, and the AFE side of that path is mapped and verified; what is still unknown is
+the format the controller expects on PCM1.
+
+### What works
+
+* `bluetoothd` is built without its own HFP (`--disable-hfp`), and `bluealsa -p a2dp-sink -p hfp-hf`
+  registers the hands-free side: the adapter advertises `0000111e`, the phone opens the RFCOMM
+  session, and bluealsa creates the `hfphf/sink` and `hfphf/source` PCMs.
+* During a call the phone asks for the voice channel itself (`HCI Event: Connect Request ...
+  type eSCO`), the kernel accepts it (`Accept Synchronous Connection`), and the link comes up:
+  `Synchronous Connect Complete status 0x00 handle 0x0E00, Air mode CVSD`.
+
+### Why there is no sound
+
+* **No SCO data ever crosses HCI.** `hciconfig` reports `sco:0` in both directions, `hcidump` shows
+  no SCO packets, and an instrumented `btbridge` (per-H4-type counters) recorded 163 reporting
+  windows with 88 bytes of ACL and **0 bytes of SCO** while the link was up. The phone then drops
+  the link itself (`Disconn Complete ... reason 0x13`, remote user terminated).
+* The MediaTek controller routes the voice to its **PCM interface**. The vendor driver says so
+  itself (`cmd == null, set default PCM setting`) and configures the pin mux and the controller's
+  PCM slave mode when `/dev/stpbt` is opened (`btmtk_sdio_set_audio_slave`,
+  `btmtk_sdio_set_audio_pin_mux`).
+* The only vendor command in this area is **0xFC72** ("Enable SCO over I2S/PCM"; upstream sends it
+  for MT7921 with `clock_config=0x49, channel_format=0x80`). The controller accepts it
+  (`Command Complete status 0x00`), but it selects PCM, and there is no counterpart that moves the
+  voice into HCI. **SCO over HCI is a dead end on this hardware.**
+
+### The PCM1 path in the stock kernel
+
+The signed kernel already contains the HFP path:
+
+```
+mendocino.c  DAPM:  "HFP Out"      <- "PCM1 Playback"
+                    "PCM1 Capture" -> "HFP In"
+             BE:    "PCM1 BE" (no_pcm, dpcm_playback + dpcm_capture, I2S, AFE is master)
+
+mt8519-afe:  DAI "PCM1", routes
+                    DL6 -> I00/I01 -> O00/O01 -> "PCM1 Playback"
+                    "PCM1 Capture" -> I02/I03 -> O02/O03 -> UL5
+```
+
+Wiring it up from userspace, without touching the kernel:
+
+| control | numid | meaning |
+|---|---|---|
+| `O00 I00 Switch` | 85 | DL6 -> PCM1 playback |
+| `O01 I01 Switch` | 86 | second slot of the playback frame |
+| `O02 I02 Switch` | 87 | PCM1 capture -> UL5 |
+| `O03 I03 Switch` | 88 | second slot of the capture frame |
+| `PCM_Tx2Rx_Loopback_Switch` | 15 | AFE-side loopback, for testing |
+
+Playback front-end is **DL6** (`hw:0,3`), capture front-end is **UL5** (`hw:0,7`), both 8 kHz /
+16 bit stereo; `scripts/hfp-pcm1.sh` sets this up. The AFE accepts only `SND_SOC_DAIFMT_I2S` on
+PCM1 and the machine driver pins `I2S | NB_NF | CBS_CFS`, so the AFE is always the PCM master.
+
+Verification without a phone: with `PCM_Tx2Rx_Loopback_Switch` on, a 1 kHz tone played to `hw:0,3`
+comes back on `hw:0,7` at full amplitude (peak 12000 of 12000), so the AFE side of the path works.
+
+### Measured with a real call
+
+With the bridge running (UL5 -> `pcm.speaker`, mics -> DL6):
+
+* the caller **is** audible, so the voice does travel phone -> eSCO -> PCM1 -> AFE;
+* but the stream is not linear speech: the left slot has a speech-rate envelope (5 Hz) and a
+  high-frequency ratio of 2.0, the right slot sits at full scale and is uncorrelated with the left,
+  and the result sounds like a screech;
+* the uplink never reaches the phone.
+
+So either the controller expects a PCM format other than the AFE's fixed I2S/16 bit master, or the
+stream is still coded (CVSD / mSBC) rather than decoded PCM.
+
+### Next
+
+1. Reverse the audio configuration the driver accepts (`btmtk_sdio_set_audio`,
+   `btmtk_sdio_send_audio_slave`, the `cmd` structure behind the `/dev/stpbt` ioctl) and pass
+   explicit PCM parameters instead of the defaults.
+2. In parallel, test whether the PCM stream is coded: decode it as CVSD (64 kbit/s) and as mSBC and
+   compare with a recording.
+3. If the format can be matched, HFP becomes a userspace bridge plus a mixer state, and can go into
+   the image and `inittab`.

@@ -52,12 +52,17 @@ The link drops every 20–30 minutes, which breaks long transfers (a 7 MB push d
 disabling power save and adding a watchdog that restarts `wpa_supplicant`/`udhcpc` when the
 association is lost. A `reboot` always restores it, and the board boots slot B by default now.
 
-### 3. HFP calls
+### 3. HFP calls — the voice arrives on the PCM bus, not over HCI
 
-The rebuilt `bluetoothd` (5.86, `--disable-hfp`, `--localstatedir=/var`) plus
-`bluealsa -p a2dp-sink -p hfp-hf` registers the HF profile and the phone shows calls, but a SCO
-link never appears; a SCO bridge (`arecord … PROFILE=sco` ⇄ speaker, mics ⇄ SCO) and AEC are still
-needed. Not baked into the image yet.
+`bluetoothd` (5.86, `--disable-hfp`) plus `bluealsa -p a2dp-sink -p hfp-hf` gets the HF session up
+and the phone does request an eSCO link, but the controller delivers **zero SCO data over HCI**
+(proved with `hcidump` and an instrumented `btbridge`: 0 SCO bytes in 163 windows). The voice goes
+to the controller's PCM interface instead. The stock kernel already has the matching path — `PCM1
+BE` and the `HFP Out`/`HFP In` widgets in `mendocino.c`, AFE `PCM1` fed from `DL6` and captured
+through `UL5` — and `scripts/hfp-pcm1.sh` wires it up. Verified with a real call: the caller **is**
+audible but heavily distorted, and the uplink never reaches the phone. Details, the mixer ids and
+the open format question are in `docs/bluetooth.md`; the next step is the driver's audio
+configuration struct (or decoding the stream as CVSD/mSBC). Not baked into the image yet.
 
 ### 4. LDAC
 
