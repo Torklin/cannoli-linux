@@ -48,9 +48,12 @@ runtime); `libhybris` is for drivers, not executables.
 
 ### 2. Wi-Fi stability
 
-The link drops every 20–30 minutes, which breaks long transfers (a 7 MB push died twice). Worth
-disabling power save and adding a watchdog that restarts `wpa_supplicant`/`udhcpc` when the
-association is lost. A `reboot` always restores it, and the board boots slot B by default now.
+The link drops every 20–30 minutes. Since the 2026-12-04 image this is handled by
+`scripts/wifi-watchdog.sh`, started from `inittab`: it re-runs `mt76-start.sh` when `wlan0`
+vanishes, restarts `wpa_supplicant` when the association is lost, renews the lease, and keeps power
+save off. It proved itself on the first boot after flashing (`no wlan0 - reloading the driver`).
+See `docs/network.md`. Still open: a reboot leaves `/var` on tmpfs, and the driver's firmware
+handshake takes ~80 s, so the first minute after a cold boot has no network.
 
 ### 3. HFP calls — the voice arrives on the PCM bus, not over HCI
 

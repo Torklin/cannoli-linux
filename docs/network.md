@@ -109,6 +109,11 @@ Start it from `inittab` next to the other bring-up scripts:
 ::sysinit:/bin/sh -c '/usr/local/bin/wifi-watchdog.sh >/dev/null 2>&1 &'
 ```
 
+It is baked into the image since the 2026-12-04 build (`/usr/local/bin/wifi-watchdog.sh`, inittab
+line 6). That build also showed why it is needed: right after boot the watcher logged
+`no wlan0 - reloading the driver` at 18 s — the interface had not come up on its own, and the
+watcher ran `/etc/mt76-start.sh`.
+
 The log is `/tmp/wifi-watchdog.log`. One cosmetic failure remains: `udhcpc` cannot rewrite
 `/etc/resolv.conf` on the read-only root, but that path is a symlink to `/tmp/resolv.conf` and the
 image already ships working nameservers, so name resolution works anyway.
