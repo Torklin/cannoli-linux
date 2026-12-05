@@ -451,3 +451,28 @@ The regulator's `state` attribute is read-only, so there is no "powered but driv
 either the driver holds the rail and the SCP repaints, or the rail is off. Writing over the
 animation is a rate lottery — `red`/`green`/`blue`/`brightness` reaches about 23 Hz per LED, the
 single-write `color` attribute about 51 Hz, and the SCP repaints at about 51 Hz.
+
+## The stock capture attempt (2026-12-05)
+
+Goal: take a byte-exact reference frame from Amazon's own `ledcontroller`, so that the SCP channel
+no longer has to be guessed.
+
+Prepared: the stock system image (`ota/stock/system.img`) repacked with `ro.debuggable=1`,
+`ro.adb.secure=0` and `persist.sys.usb.config=adb` (116 MB, `-no-xattrs`), flashed into slot B
+together with Amazon's boot (`boot-amazon.img`). Slot B is the unverified slot, so the bootloader
+could try it without touching slot A.
+
+Result: the unit never reached Android. After `select-b` and a reboot it came up as the MediaTek
+download gadget (`1949:0660`) with no adb device and no network, i.e. it fell back to the preloader.
+Recovery took the known path — upload `access.img` during the preloader window, flash
+`boot-alpine.img` and `rootfs.squashfs` into `boot_b`/`system_b`, `select-b`, reboot — and the board
+came back on Alpine (stock kernel, `wlan0`, `btbridge`, `lp50xx` bound).
+
+So stock-from-slot-B is a dead end as tried. Anything further has to go through slot A:
+`uboot_a_noverify.img` to skip verification, the modified image in `system_a`, and a way to select
+slot A (`select-a.img` exists in the bundle). That is a larger and riskier change and was not
+attempted.
+
+Useful by-products of the attempt: `access.img` plus `bl2.listen` gets fastboot on demand from any
+power state, and the Home Assistant socket (`switch.smart_plug_socket`) can power the unit, so
+power cycles no longer need a human.
