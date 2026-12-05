@@ -30,6 +30,64 @@ SPK_ON = int(os.environ.get("TAP_SPK_ON", "176"))
 ACTION = os.environ.get("TAP_ACTION", "")
 PEAK_MIN = int(os.environ.get("TAP_PEAK", "6000"))
 
+# Voice-reactive ring. The stock unit lights blue when it is listening and the ring
+# follows the voice while you speak; with no wake word on the device yet, this is the
+# second half of that: the ring answers the microphone. Off unless TAP_VU=1.
+VU = os.environ.get("TAP_VU", "") not in ("", "0")
+VU_GATE = float(os.environ.get("TAP_VU_GATE", "60"))
+VU_MAX = float(os.environ.get("TAP_VU_MAX", "900"))
+VU_SEGMENTS = 12
+VU_COLOUR = (0, 140, 255)
+LEDS = "/sys/class/leds/lp5036:ledmod_%d/%s"
+
+_vu_level = 0.0
+_vu_last = 0.0
+
+
+def players_running():
+    """True while animtool paints the ring: it must not be fought over."""
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open("/proc/%s/cmdline" % pid, "rb") as f:
+                if b"/animtool " in f.read().replace(b"\0", b" "):
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def paint(level):
+    """Light a blue bar that follows the voice, then fade it out."""
+    n = int(round(level * VU_SEGMENTS))
+    r, g, b = VU_COLOUR
+    for i in range(VU_SEGMENTS):
+        on = i < n
+        try:
+            with open(LEDS % (i, "color"), "w") as f:
+                f.write("%d %d %d" % ((r, g, b) if on else (0, 0, 0)))
+            with open(LEDS % (i, "brightness"), "w") as f:
+                f.write("255" if on else "0")
+        except OSError:
+            return
+
+
+def vu(rms, muted):
+    global _vu_level, _vu_last
+    now = time.time()
+    if rms < VU_GATE:
+        target = 0.0
+    else:
+        target = min(1.0, (rms - VU_GATE) / (VU_MAX - VU_GATE)) ** 0.6
+    _vu_level = max(target, _vu_level * 0.82)
+    if muted or players_running():
+        _vu_level = 0.0
+    if now - _vu_last < 0.05:
+        return
+    _vu_last = now
+    paint(_vu_level)
+
 
 def amixer(value):
     subprocess.run(["amixer", "-c", "0", "cset", "numid=%d" % SPK, str(value)],
@@ -82,6 +140,9 @@ def main():
                     hf += d * d
                     prev_sample = sample
                 hf_ratio = hf / energy
+
+                if VU:
+                    vu(rms, muted)
 
                 now = time.time()
                 if (peak > PEAK_MIN and rms > max(400.0, prev * 5.0)

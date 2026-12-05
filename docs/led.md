@@ -636,3 +636,14 @@ GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -tags dot,cannoli -o animto
 down/up, `event1` EV_SW code 14 is the mute switch, `event2` key 113 is the mute button. Mute paints
 the ring solid red, a volume step plays `volume_step-NN` once and blanks the ring. One-shot playback
 is `--once`: the stock files that carry a `loop` marker between frames would otherwise loop forever.
+
+## The ring answers the voice
+
+`tapd.py` already reads the microphone array for tap detection, so the same stream drives the
+ring: a blue bar that fills with the voice and fades when you stop. The levels were measured on the
+unit rather than guessed - the noise floor sits at rms ~12, quiet speech around 200-400, loud speech
+up to ~2500 - so the gate is 60 and the top of the scale is 900, with a `** 0.6` curve so ordinary
+speech is visible instead of only shouting.
+
+It is off unless `TAP_VU=1`, which `/etc/tapd.conf` sets, and `tap-start.sh` exports. It stays quiet
+while `animtool` is painting the ring and while the unit is muted, so it never fights another player.
