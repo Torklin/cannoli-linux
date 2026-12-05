@@ -109,3 +109,66 @@ bionic under this musl userland is its own project, so the protocol route is the
 Until then the ring keeps its firmware animation; the wake-word feedback is the chime (see
 `docs/wakeword.md`), and the red flash works only while the writes are faster than the repaint.
 
+
+## The transport, found (2026-12-05)
+
+The AP↔SCP channel is **`/dev/tinysys_ipc_0..2`** (`drivers/soc/mediatek/tinysys_ipc.c`,
+`CONFIG_MTK_TINYSYS_IPC=y` in the stock kernel). `write()` takes a plain payload and the driver wraps
+it in its own header:
+
+```c
+struct tinysys_ipc_buf_header {          /* built by the driver, not by us */
+	__le32 magic; __le16 checksum; u8 seqnum; u8 type; u8 flags; u8 reserved[2];
+	__le16 payload_len; u8 payload[0];
+};
+```
+
+The minor number is the consumer:
+
+| node | consumer | for |
+|---|---|---|
+| `/dev/tinysys_ipc_0` | `IPC_CONSUMER_LED_CONTROLLER` | the LED controller |
+| `/dev/tinysys_ipc_1` | `IPC_CONSUMER_PSEUDO_I2C_DRIVER` | I²C proxying |
+| `/dev/tinysys_ipc_2` | `IPC_CONSUMER_MPC` | what `mpcAmf` uses on the Android side |
+
+`read()` on these nodes fails with `EINVAL`, so only the write direction is usable as is.
+
+FireOS's own path does not apply here: `libace_aipc.so` talks to **`/dev/aipc`**, and no aipc driver
+exists in this kernel (`/proc/devices` has `tinysys_ipc` at major 246 and nothing else). The Android
+`libamf`/`libace_aipc` stack therefore cannot run on this port, and the AMF header is built
+dynamically (its size comes from libamf at init), so it cannot be replayed from static analysis
+alone.
+
+## What has been tried (2026-12-05)
+
+A 20-byte command struct (`{u32 id; u32 args[4]}`, the size the LED client builds at `0x3b64`,
+`movs r0, #0x14`) with `id = 0x0D` (`aceLedMgr_stopAllAnimations`, read from
+`mpcClient_stopAllAnimations`: `movs r0, #0xd` then the shared builder at `0x3acc`, which rejects ids
+above `0x15`) was written to `/dev/tinysys_ipc_0` and `/dev/tinysys_ipc_2`. Both writes are accepted
+by the driver and **nothing changes on the ring**. So the payload needs the framing that `mpcAmf`
+adds on top.
+
+A third guess, a framed message (`5a5a5a5a | 0 | 1 | 2 | 20 | 0x0d`), was likewise accepted and
+ignored.
+
+## Disassembling the SCP image properly
+
+The previous approach (capstone, then `llvm-mc` on a pre-split stream) desynchronises. What works is
+wrapping the flat blob in a minimal ELF and letting `llvm-objdump` do the decoding:
+
+```
+python3 work/mk_elf.py scp-fw.bin scp.elf      # ELF32 RISCV, one PT_LOAD at vaddr 0, e_flags=+c
+llvm-objdump -d --triple=riscv32 --mattr=+c scp.elf > scp.txt
+```
+
+That gives 65 568 lines with correct addresses and no decode errors, starting `0: j 0xc0` as the
+image does.
+
+Note on the API table in this document: the offsets listed are the **string** offsets (the `animagic`
+entry is 0x28571 in the image, `aceLedMgr` 0x26d15), not function addresses - no 32-bit pointer
+tables containing them exist in the image. The functions are found by the code that materialises
+those string addresses.
+
+Next step: find the SCP function that parses the consumer's payload (the LED controller consumer is
+the natural anchor - it must validate the driver's header before dispatching a command id 0..0x15)
+and read the layout of the 24-byte MPC/AMF envelope off it.

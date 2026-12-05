@@ -147,6 +147,16 @@ def hci_disconnect(handle, reason=0x16):
     return hci_cmd(0x0406, struct.pack("<H", handle) + bytes([reason]))
 
 
+def vendor_audio(payload_hex):
+    """Vendor 0xfc72: the PCM side of the controller.
+
+    The vendor driver sends it once at open: `49 00 80 00` with mode 0x13 for the MT7663,
+    `03 10 00 4a` with mode 0x18 for the MT7668, mode 0x20 for anything else. Overriding the
+    payload here is how a mode borrowed from a relative chip can be tried.
+    """
+    return hci_cmd(0xFC72, bytes.fromhex(payload_hex))
+
+
 # ---------------------------------------------------------------- PCM bridge
 class Downlink:
     """arecord hw:0,7 -> speaker, with a level meter that tells voice from filler.
@@ -459,7 +469,23 @@ class HandsFree(dbus.service.Object):
             log("sent Enhanced Setup (0x043d) handle 0x%04x, %d bytes" % (handle, len(cmd)))
         except OSError as e:
             log("Enhanced Setup failed: %s" % e)
+        self.push_vendor_audio()
         self.bridge.start()
+
+    def push_vendor_audio(self):
+        """Optionally re-send 0xfc72 with a payload borrowed from a relative chip."""
+        try:
+            with open("/tmp/hfp_fc72") as fh:
+                payload = fh.read().strip()
+        except OSError:
+            return
+        if not payload:
+            return
+        try:
+            self.hci.send(vendor_audio(payload))
+            log("sent vendor 0xfc72 with payload %s" % payload)
+        except OSError as e:
+            log("vendor 0xfc72 failed: %s" % e)
 
     def _answer(self):
         """Answer the ringing call here: the phone then has to route the audio to this link."""
@@ -583,6 +609,7 @@ class HandsFree(dbus.service.Object):
                 % (status, handle, bd, link_type, air_mode, data.hex()))
             if status == 0:
                 self.sco_handle = handle
+                self.push_vendor_audio()
                 self.bridge.start()
             else:
                 log("the voice link was refused (0x%02x)" % status)
