@@ -185,3 +185,24 @@ and read the layout of the 24-byte MPC/AMF envelope off it.
   the code reaches them through a base register loaded once per function (which the pair scan
   misses), or the image is not a single contiguous mapping at load time. The next attempt should
   follow the LED controller consumer's task in the firmware, not the strings.
+
+## What the reference port does (2026-12-05)
+
+`gamer92000/echo-dot-assist` does drive the ring on cannoli - "the ring live, frame by frame"
+([devices/cannoli/README.md](https://github.com/Gamer92000/echo-dot-assist/blob/main/devices/cannoli/README.md))
+- but it does so by **keeping Amazon's userland**: the port is a rooted stock image (stock kernel,
+  Amazon's services, `INSTALL=cannoli-ubi`) with hassmic beside them, so Amazon's own
+  `ledcontroller` and the LED co-processor are alive and the port drives them through Amazon's
+  interfaces.
+
+Their platform notes ([docs/re-platform.md](https://github.com/Gamer92000/echo-dot-assist/blob/main/docs/re-platform.md))
+describe the older Echos only: on donut and biscuit the ring chip is an ISSI IS31FL3236 and the
+kernel driver exposes `/sys/bus/i2c/devices/0-003f/frame`, a text interface of 12 x `RRGGBB` plus a
+newline, which `ledctrl` and `libacehal_led.so` drive. **cannoli has nothing like it**: its four
+chips (0x30-0x33 on i2c-0, all `lp5036`) expose only the standard lp50xx LED class, and only
+0x31 has a bound driver (the other three sit at `waiting_for_supplier`). No `frame`, no
+`led_current`, no `boot_animation`.
+
+So on this unit the ring is reachable only through the LED co-processor, and no published work
+takes that route from a non-stock system. That leaves the SCP protocol - the work this document
+maps out above - as the only open path.
