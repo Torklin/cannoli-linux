@@ -476,3 +476,26 @@ attempted.
 Useful by-products of the attempt: `access.img` plus `bl2.listen` gets fastboot on demand from any
 power state, and the Home Assistant socket (`switch.smart_plug_socket`) can power the unit, so
 power cycles no longer need a human.
+
+## Slot A, and the end of the stock route (2026-12-05)
+
+Second attempt, this time on slot A with verification bypassed: `uboot_a_noverify.img`, Amazon's
+stock boot and the adb-enabled system. The kernel started and died silently right after `el3_exit`;
+U-Boot's own log showed `Loading <NULL> from 0x0` and `Booting using the fdt blob at 0x000000`, so
+the patched U-Boot was handing the kernel a broken FDT.
+
+Restoring the original `uboot_a.img` changed the picture: U-Boot then loaded the ramdisk, the kernel
+started and the unit booted **stock Fire OS** — the ring switched to Amazon's own animation, which
+means `ledcontroller` was live and talking to the SCP. But the stock system is a `user` build with
+adb disabled: no USB gadget enumerated, `adb devices` stayed empty, and there is no network to reach
+it. Without a shell there is nothing to observe.
+
+Our repacked system did not boot under the patched U-Boot either.
+
+So the reference-frame route needs a patched U-Boot with a correct FDT handoff — the separate
+`cannoli-uboot-bypass` project — not merely a modified system image. Until that exists, the ring
+stays at "off works, control does not".
+
+The unit was restored: original `uboot_a`/`uboot_b`, stock `system_a`, `boot-alpine.img` and
+`rootfs.squashfs` in `boot_b`/`system_b`, `select-b`, reboot. It came back on Alpine with the stock
+kernel, `wlan0` addressed, `btbridge` running and `lp50xx` bound.
