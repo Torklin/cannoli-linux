@@ -394,7 +394,60 @@ None of these changed the ring:
 
 Two consequences. `amf_decode_hdr` accepting the length proves only that the IPC layer took the
 buffer; the drop is in `amf_process_msg_chnl_data_req` (0x18642) or the endpoint lookup at
-`0x1737a`. And blind permutation is now exhausted: what remains are the constants compared inside
-the words LLVM cannot decode, and the only reliable way past them is a reference frame captured
-from a live FireOS — root the stock image, `strace` `ledcontroller`, and replay the write to
-`/dev/tinysys_ipc_2` byte for byte.
+`0x1737a`.
+
+## The instruction-set anomaly, decoded (2026-12-05, third pass)
+
+The words LLVM renders as `<unknown>` are neither data nor a reserved `jalr`: they are a **fused
+compare-and-branch**, 32 bits, opcode `0x67`, with the condition in `funct3`:
+
+```
+imm[12] | imm[10:5] | imm5 | rs1 | cond | imm[4:1] | imm[11] | 0x67
+```
+
+The branch offset uses the standard B-type scramble — which is why forcing opcode `0x63` lands on
+the right target — `rs1` is the tested register, and the `rs2` slot carries a **sign-extended 5-bit
+immediate** (−16..15). `cond` is 1 BEQ, 2 BNE, 3 BLT, 4 BGE. This is Andes AndeStar V5's
+"compare with a small constant and branch" extension; 1504 words match, 1215 of them in `.text`.
+
+With `imm = rs2` the section switch at `0xa61c` decodes to a clean partition:
+
+| code | handler |
+|---|---|
+| 0x05 | `aceLedMgr_startAnimation` (0xbf32) |
+| 0x08 | `aceLedMgr_setBrightness` (0xc27c) |
+| 0x09 | `aceLedMgr_getBrightness` (0xc38a) |
+| 0x0a | `aceLedMgr_getNumLeds` (0xc484) |
+| 0x0d | `aceLedMgr_stopAllAnimations` (0xc76c), reached from 0xa580 |
+| 0x11 / 0x12 / 0x13 | `stopAnimation` / `getActiveAnimations` / `getLedState` |
+
+**Byte order, corrected.** `0xb29c` and `0xb2bc` are **little-endian**, not big: `load32(section)`
+must equal `0x5244484D` for the bytes `4D 48 44 52` ("MHDR") and `load32(chunk)` must equal
+`0x47495353` for "SSIG". The AP's little-endian layout is right; the earlier "write BE" advice in
+this document was wrong.
+
+**The full message is 68 bytes**: a 24-byte AMF header, a 12-byte `MHDR` section (signature, the
+constant `0xBABA0001` at +4 that is never compared, and the **chunk count** at +8, which must be 1 —
+the SCP loops `for (i = 0; i < count; i++)`, so a zero count means the frame is accepted and
+silently dropped), a 12-byte `SSIG` chunk (tag, id 0, length 0x20), then the 20-byte payload
+`{1, code, counter, args}`.
+
+**Still not landing.** With exactly that frame — `0x0d`, `0x08` (setBrightness) and the getter
+`0x0a` — the ring does not change, and no reply can be observed: `read()` on the nodes fails with
+`EINVAL` on 0 and 2 and `EPERM` on 1. Every variant tried (both node orders, big- and
+little-endian header fields, chunk count 0 and 1) leaves the SCP on its boot animation.
+
+## Turning the ring off without the SCP
+
+A working result that does not depend on the protocol: unbinding the driver releases the AP-side
+`led_power` regulator, and the ring stays dark.
+
+```
+echo 0-0031 > /sys/bus/i2c/drivers/lp50xx/unbind     # off  (led_power: disabled)
+echo 0-0031 > /sys/bus/i2c/drivers/lp50xx/bind       # back on
+```
+
+The regulator's `state` attribute is read-only, so there is no "powered but driverless" mode:
+either the driver holds the rail and the SCP repaints, or the rail is off. Writing over the
+animation is a rate lottery — `red`/`green`/`blue`/`brightness` reaches about 23 Hz per LED, the
+single-write `color` attribute about 51 Hz, and the SCP repaints at about 51 Hz.
