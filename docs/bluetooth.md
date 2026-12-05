@@ -250,3 +250,26 @@ with a logic analyser on the PCM pins.
    image and `inittab`.
 4. The recording used here is `/tmp/dl_live.raw` on the unit (8 kHz / 16 bit stereo, as captured from
    `hw:0,7`); a second call with the same setup is enough to re-test a new interpretation.
+
+### The reference implementation (and the gap)
+
+[`gamer92000/echo-dot-assist`](https://github.com/Gamer92000/echo-dot-assist) documents exactly this
+problem across the Echo family, cannoli included
+([docs/re-hfp.md](https://github.com/Gamer92000/echo-dot-assist/blob/main/docs/re-hfp.md)). Their
+measurements agree with ours and go further:
+
+* SCO never goes over HCI on any Echo; the voice is on the PCM pins, as measured here.
+* The chip codes mSBC itself and presents **16 kHz linear PCM** on those pins (8 kHz for CVSD).
+* On cannoli they measured: DL6 at 16 kHz feeding mSBC -> 2412 frames decoded on another Echo;
+  UL5 at 16 kHz receiving -> 6 kHz tone at 99 %, both channels.
+* Crucially, their stack owns the HFP/SCO links itself (their `hassmic`): it accepts the synchronous
+  connection with **Enhanced Accept, data path 1, transport unit 16** (Android's eSCO parameters for
+  mSBC T2) and drives the PCM devices at 16 kHz.
+
+That is the gap here. bluealsa owns the HF session and accepts the link with the *legacy* `Accept
+Synchronous Connection` (`0x0029` in hcidump, air mode 3); there is no way to hand it the Enhanced
+parameters. With the link set up that way this unit's PCM1 gives noise at 8 kHz and near-silence at
+16 kHz (7 windows of 515 above the noise floor), so the audio never appears.
+
+Conclusion: HFP on cannoli needs the SCO link owned by the same userspace code that bridges PCM1 —
+a small hands-free unit of our own, with `hassmic` as the working reference — not bluealsa.
