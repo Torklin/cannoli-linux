@@ -35,12 +35,16 @@ Where it stands:
 * SCP firmware (`/dev/ubi0_16`, `images/kernel-1`, 199 104 bytes) is linked at **base 0** and
   disassembles cleanly with **`llvm-mc -disassemble -triple=riscv32 -mattr=+c`** (capstone desyncs
   on RVC); helper: `tools/scp-dis.sh <start> <count>`;
-* `aceLedMgr` API offsets are listed in `docs/led.md`; the AMF parsing code sits around `0x1c700`
-  and checks a header length against 6 before calling a handler.
+* `aceLedMgr` API offsets are listed in `docs/led.md`; the header codec is `amf_decode_hdr`
+  (`0x17984`, accepts a 24- or 23-byte header) and `amf_encode_hdr` (`0x177be`), the fields are
+  **big-endian**, and the LED commands are dispatched by `switch (section_code)` at `0xa61c`
+  inside `mpcService_getAndProcessSectionData`. The `0x1c700` lead was a dead end: that code is
+  `queue.c`, and its constant 6 is a queue depth.
 
-Next step: read the code around `0x1c700` to the dispatch (the `jalr` on a command index), write
-down the header layout and command IDs, then send `aceLedMgr_stopAllAnimations` (0x2bc87) through
-`/dev/tinysys_ipc_*`. After that the ring is ours and FireOS's animagic frames can be replayed.
+Next step: write a 24-byte big-endian AMF header with protocol `0x08`, the two channel ids and
+section code `0x0D`, then walk the 17 candidate codes `0x00..0x10` if the ring does not stop.
+`aceLedMgr_stopAllAnimations` is `0xc76c` and exactly one dispatch case calls it (`0xa580`).
+Details, the header table and the case-to-handler map are in `docs/led.md`.
 
 Dead ends already checked: running FireOS's own `aipc-probe`/`ledctrl_aipc` under musl or in a
 chroot with the extracted bionic linker segfaults (the image has no `ld.config.txt` and no Android

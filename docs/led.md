@@ -77,8 +77,9 @@ with capstone (`CS_ARCH_RISCV`, `CS_MODE_RISCV32`) — but capstone desyncs on t
 instructions here, so `llvm-mc -disassemble -triple=riscv32 -mattr=+c` is the tool to use; it
 produces clean code. The image is linked at **base 0**, so a string at file offset 0x2d35b is
 addressed as `0x2d35b`; taking the first `lui`/`addi` pair that materialises a string address lands
-on the function that logs with it. The AMF code sits around `0x1c700` (it logs with the
-`amf_decode_hdr` string) and the ring code is in the same image.
+on the function that logs with it. The AMF header codec is `amf_encode_hdr` / `amf_decode_hdr`
+(`0x177be` / `0x17984`); the `0x1c700` region cited in earlier revisions is `queue.c`, not AMF —
+see the second-pass section at the end. The ring code is in the same image.
 
 The `aceLedMgr` API is all in there:
 
@@ -299,5 +300,75 @@ The code that uses them:
   older Echos, not the LP5036 the LED class suggests.
 * **0x204fc** is the `legacy_handler` function.
 
-Next: read the `Stop all anim` handler and its caller (0xa58e and around) - its arguments show what
-the parsed message looks like, which is the payload layout this whole search is after.
+## The dispatch, decoded (2026-12-05, second pass)
+
+A second pass over the image traced the chain end to end and corrected the earlier lead.
+
+**`0x1c700` is not AMF.** That code logs `queue.c` (`0x2d379`), and the constant `6` at `0x1c72e`
+is a queue depth, not a header length: `lw a0,0x30(s0)` / `lw a0,0(a0)` / `li a1,6` / `sub a1,a1,a0`
+computes the free-slot count passed to the queue post at `0x1b7f8`. A whole-image scan for
+`li r,6` followed by a branch found six sites, none of them a header check.
+
+**The header codec.** `amf_decode_hdr` (`0x17984`) accepts a header of **24 or 23 bytes**
+(`0x179a0: li a0,0x18; bne a5,a0`, then `0x179aa: li a0,0x17; bne a5,a0`); anything else logs
+`"%s:amf_hdr_size invalid, size(%d)"` (`0x286b1`) and fails with `-0x24`. `amf_decode_protocol`
+(`0x1793a`) reads the protocol byte at **offset 0** (`lbu a1,0x0(a2)`) and rejects values `>= 0x10`.
+
+`amf_encode_hdr` (`0x177be`) writes the header, and the point the earlier probes missed is that
+**every multi-byte field is big-endian**: stores go through `0xb2bc`, and `0xb29c` rebuilds a
+32-bit value from four `lbu` plus shifts.
+
+Layout of the 21-byte variant (`0x178aa`), the one matching the AP-side reconstruction:
+
+| offset | size | field |
+|---|---|---|
+| 0x00 | u8 | protocol (`0x08`, `0x0c` or `0x02`, per channel type) |
+| 0x01 | u32 BE | id1 |
+| 0x05 | u32 BE | id2 |
+| 0x09 | u16 BE | `[db+0xc]` |
+| 0x0b | u16 BE | `[db+0x14]` |
+| 0x0d | u16 BE | 4th argument |
+| 0x0f | u8 | flag |
+| 0x10 | u32 BE | `[db+4]` |
+| 0x14 | u8 | 0 |
+
+The 24-byte variant (`0x177be`) writes `u32 @0x0f`, `u8 @0x13 = 0` and `u16 @0x16`, i.e. exactly
+the size `amf_decode_hdr` accepts.
+
+**The dispatch.** `amf_process_msg` (`0x17d56`) → `amf_process_msg_chnl_data_req` (`0x18642`) →
+endpoint callback → `mpcAmf_callback` (`0x15004`) → `mpcService_getAndProcessSectionData`
+(`0xa2xx`..`0xaef0`) → the `switch (section_code)` at `0xa61c`. The code is the **big-endian u32 at
+`section+4`** (`0xa55c: addi a0,s3,4`, `0xa560: jal 0xb29c`). There is no static `(id, handler)`
+table in the image; the only computed `jalr` dispatch is the three-slot registered-callback loop at
+`0x15056`.
+
+**The switch.** `0xa61c: li a0,0x10; bge a0,a5,0xa734` sends every code `<= 0x10` into a
+second-level compare tree; `0x11`, `0x12` and `0x13` have explicit, decodable compares
+(`0xa624` → `0xa8c8`, `0xa62a` → `0xa904`, `0xa630` falls into `0xa634`); everything else reaches
+`0xab56`, which logs `"%s:Unexpected section_code, %d"` (`0x2a2a4`).
+
+`aceLedMgr_stopAllAnimations` is `0xc76c` (it logs with `0x2bc87`), and exactly one case calls it:
+`0xa580: jal 0xc76c`, whose error path logs `"Stop all anim failed"` (`0x26561`). So the command id
+is one of `0x00..0x10`. `0x0D` remains the best candidate, from the AP side
+(`mpcClient_stopAllAnimations: movs r0,#0x0d`), but it is **not provable from the image**: the
+compare immediates sit in 4-byte words that `llvm-mc` renders as `<unknown>` (opcode `0x67` with
+`funct3 != 0`, reserved as JALR yet behaving like a branch).
+
+Case to handler, where it is pinned down:
+
+| case | handler |
+|---|---|
+| `0xa580` | `aceLedMgr_stopAllAnimations` (`0xc76c`) |
+| `0xa5fa` | `aceLedMgr_setBrightness` (`0xc27c`) |
+| `0xa712` | `aceLedMgr_startAnimation` (`0xbf32`) |
+| `0xa7f2` | `aceLedMgr_setBeamHeading` (`0xc4ec`) |
+| `0xaa58` | `aceLedMgr_startAnimationWithConfig` (`0xbc3a`) |
+| `0xa8ce` / `0xa91c` | `stopAnimation` / `getActiveAnimations`, codes `0x11` / `0x12` |
+| `0xab26` | `aceLedMgr_init` (`0xb5e2`) |
+
+Next experiments, cheapest first: (1) re-send with protocol `0x08` and big-endian fields, since
+every earlier probe was little-endian; (2) probe the section signature the parser checks before the
+switch (`"%s:Invalid section signature: %d"`, `0xa4e2`); (3) walk the 17 candidate codes
+`0x00..0x10`, starting at `0x0D`, one write at a time and watching
+`/sys/kernel/debug/tinysys_ipc/`; (4) as a last resort, capture a real `ledcontroller` write from a
+rooted stock image and replay it byte for byte.
