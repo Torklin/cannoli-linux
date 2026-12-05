@@ -372,3 +372,29 @@ switch (`"%s:Invalid section signature: %d"`, `0xa4e2`); (3) walk the 17 candida
 `0x00..0x10`, starting at `0x0D`, one write at a time and watching
 `/sys/kernel/debug/tinysys_ipc/`; (4) as a last resort, capture a real `ledcontroller` write from a
 rooted stock image and replay it byte for byte.
+
+### What was tried against the live ring (2026-12-05)
+
+**The transport is not the problem.** `tinysys_ipc_write` copies the user buffer unchanged, takes
+the consumer index from the device minor, and waits for an SCP completion — a failure would bump
+`tx_complete_timeouts` and return `-ETIMEDOUT`. Every write below returned the full byte count and
+left that counter at zero, so the SCP acknowledges each buffer; the drop happens above the IPC
+layer.
+
+None of these changed the ring:
+
+| frame | result |
+|---|---|
+| 21-byte header, protocols `0x00..0x10`, both id orders, body `{0, 0x0D, …}` (34 messages) | no change |
+| 24-byte header, proto `0x08`, ids `C0A10001`/`C0A10002`, body `{0, 0x0D}` | no change |
+| same, body `{1, 0x0D}` — the value the AP builder actually writes | no change |
+| same, sequence field `0` and `4`, length field `20` and `0` | no change |
+| AP-shaped: src `C0A10002`, dst `C0A10001`, ports `0x1001` in both header fields, `hdr[0x16]=20` | no change |
+| the same frame with the two nodes swapped | no change |
+
+Two consequences. `amf_decode_hdr` accepting the length proves only that the IPC layer took the
+buffer; the drop is in `amf_process_msg_chnl_data_req` (0x18642) or the endpoint lookup at
+`0x1737a`. And blind permutation is now exhausted: what remains are the constants compared inside
+the words LLVM cannot decode, and the only reliable way past them is a reference frame captured
+from a live FireOS — root the stock image, `strace` `ledcontroller`, and replay the write to
+`/dev/tinysys_ipc_2` byte for byte.
