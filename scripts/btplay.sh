@@ -17,6 +17,11 @@
 
 RATES=${RATES:-"48000 44100 96000"}
 LOG=/tmp/btplay.log
+
+# One pipeline at a time. A second copy opens the same bluealsa PCM, starves the first,
+# and both end up restarting forever - which sounds exactly like "the music died".
+exec 9>/tmp/btplay.lock
+flock -n 9 || { echo "$(date '+%F %T') already running, exiting" >> "$LOG"; exit 0; }
 export DBUS_SYSTEM_BUS_ADDRESS=${DBUS_SYSTEM_BUS_ADDRESS:-unix:path=/tmp/dbus/system_bus_socket}
 
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }

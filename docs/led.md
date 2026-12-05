@@ -603,3 +603,36 @@ ringplay volume_step-10 --hue 90 --sat 0.7 --gain 0.8
 
 Measured on the unit: `--hue 130` turns the stock blue into red/pink, `--hue 240` into
 green/yellow-green, and the boot animation stays frame-accurate under either.
+
+## Playback: TECHO5's led package, one player at a time
+
+The ring is driven by `animtool` (`tools/animtool/main.go`), a small Go program built against
+TECHO5's `internal/hardware/led` package. It plays a stock `.animation_bin` through `Ring.SetFrame`,
+which is the write path that has been in production on their units.
+
+Two of their decisions matter, and both were measured here:
+
+* **brightness is written once** to `max_brightness`; the chip scales the colours by it. Writing it
+  per frame doubles the I2C traffic for nothing.
+* **only changed segments are written** per frame (`setClass` compares against the last frame).
+
+What actually made the ring stutter, though, was not the write path at all: processes accumulated.
+Twelve players and daemons ended up painting the same twelve segments in turn. Three rules now
+prevent that:
+
+* `animtool` takes `flock` on `/tmp/ring.lock` and exits with code 3 when another player holds it;
+* `ringplay` stops the current player and waits until it is really gone before starting the next;
+* `btplay.sh` takes the same kind of lock (`/tmp/btplay.lock`), because two pipelines on one
+  bluealsa PCM starve each other and the stall watchdog then restarts both forever.
+
+Build, inside a checkout of TECHO5's module (the led package is `internal`, and the CLI's
+cobra/viper dependencies are avoided entirely):
+
+```
+GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -tags dot,cannoli -o animtool ./cmd/animtool
+```
+
+`scripts/ringd.py` binds the ring to the unit's own inputs: `event3` keys 114/115 are volume
+down/up, `event1` EV_SW code 14 is the mute switch, `event2` key 113 is the mute button. Mute paints
+the ring solid red, a volume step plays `volume_step-NN` once and blanks the ring. One-shot playback
+is `--once`: the stock files that carry a `loop` marker between frames would otherwise loop forever.
