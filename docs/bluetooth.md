@@ -273,3 +273,31 @@ parameters. With the link set up that way this unit's PCM1 gives noise at 8 kHz 
 
 Conclusion: HFP on cannoli needs the SCO link owned by the same userspace code that bridges PCM1 —
 a small hands-free unit of our own, with `hassmic` as the working reference — not bluealsa.
+
+## The link under our control (2026-12-05)
+
+BlueALSA cannot pass the Enhanced parameters, so `scripts/hfp-hf.py` was written: it registers the
+Hands-Free profile with BlueZ, connects to the phone's AG channel itself (channel 3 on the Pixel 7),
+runs the SLC (`BRSF`, `BAC`, `CIND`, `CMER`, `CLIP`, `CCWA`, `CHLD`, `VGS`), and on the call accepts
+the synchronous link with **Enhanced Accept 0x043E** (data path PCM, mSBC, transport unit 16,
+latency 13, packets 0x0388, retransmission 2). The phone shows the Dot as a headset and the call
+reaches the daemon.
+
+What the controller does with it:
+
+* `Synchronous Connect Complete` comes back with **status 0x00**, so the link is accepted, and it
+  reports **air mode 0x02 — A-law**, not the mSBC we asked for.
+* The PCM1 capture during the call (8 kHz, 16 bit, `hw:0,7`) is a **constant filler**: rms ~3700-3900
+  flat for all 37 seconds of the call, dropping to nothing the moment the call ends; its spectrum
+  peaks at 24-80 Hz with no syllable structure. At 16 kHz the same path is near silence.
+* Reading the capture as linear PCM, as A-law or as u-law from either byte gives three flavours of
+  hiss — none of them speech.
+
+So even with the link set up by our own code and with the parameters the reference implementation
+uses, the chip does not put the call audio on PCM1. That matches MediaTek's own statement that BT
+SCO is not supported on MT7663: the vendor path that does support it is NDA-gated, and the open
+route (PCM1) only ever carries filler.
+
+Files: `scripts/hfp-hf.py` (the daemon, stages 1-3), `docs/hfp-hf-plan.md` (the plan and the exact
+HCI parameters). The daemon runs from `/tmp` on the unit with `PYTHONPATH=/tmp/pylibs` (the
+py3-dbus and py3-gobject3 packages extracted from Alpine, since the rootfs is read-only).
