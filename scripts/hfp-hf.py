@@ -43,6 +43,35 @@ def connected_phone():
     return None
 
 
+def saved_phone():
+    """A phone we bonded with before: remembered here, or taken from BlueZ's store."""
+    try:
+        with open("/tmp/hfp_phone") as fh:
+            addr = fh.read().strip()
+        if addr:
+            return addr
+    except OSError:
+        pass
+    root = "/var/lib/bluetooth"
+    try:
+        adapters = os.listdir(root)
+    except OSError:
+        return None
+    for adapter in adapters:
+        for entry in os.listdir(os.path.join(root, adapter)):
+            if re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", entry):
+                return entry
+    return None
+
+
+def remember_phone(addr):
+    try:
+        with open("/tmp/hfp_phone", "w") as fh:
+            fh.write(addr + "\n")
+    except OSError:
+        pass
+
+
 def acl_handle():
     """The ACL connection handle, needed by Enhanced Setup."""
     try:
@@ -207,6 +236,7 @@ class Bridge:
         self.up = None
         self.active = False
         self.dead = 0
+        self.cap = None
         self.down = Downlink(on_filler or (lambda: None))
 
     def start(self):
@@ -223,12 +253,19 @@ class Bridge:
             self.up = subprocess.Popen(["/tmp/hfp_up.sh"], stdout=subprocess.DEVNULL,
                                        stderr=subprocess.DEVNULL)
             time.sleep(1.5)
-        self.down.start()
+        # a capture-only consumer keeps hw:0,7's pace exactly; a pipe into the speaker does not
+        if os.path.exists("/tmp/hfp_cap.sh"):
+            self.cap = subprocess.Popen(["/tmp/hfp_cap.sh"], stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL)
+        else:
+            self.down.start()
         self.active = True
         self.dead = 0
         log("PCM1 bridge started")
 
     def alive(self):
+        if self.cap is not None:
+            return (self.up is not None and self.up.poll() is None and self.cap.poll() is None)
         return (self.up is not None and self.up.poll() is None and self.down.alive())
 
     def supervise(self):
@@ -254,6 +291,12 @@ class Bridge:
             except OSError:
                 pass
             self.up = None
+        if self.cap is not None:
+            try:
+                self.cap.kill()
+            except OSError:
+                pass
+            self.cap = None
         self.down.stop()
         subprocess.run("pkill -f 'hw:0,7' ; pkill -f 'hw:0,3'", shell=True)
         subprocess.run("amixer -c 0 cset numid=74 176", shell=True,
@@ -370,6 +413,7 @@ class HandsFree(dbus.service.Object):
                 continue
             if "+BRSF" in first:
                 log("connected to %s on channel %d" % (phone, channel))
+                remember_phone(phone)
                 self.sock = s
                 s.setblocking(False)
                 self.buf = first.replace("\r", "\n").encode()
@@ -386,9 +430,10 @@ class HandsFree(dbus.service.Object):
         return False
 
     def retry_connect(self):
+        """Keep the hands-free link up: the connect itself brings the ACL up, like a headset does."""
         if self.sock is None:
             if not self.phone:
-                self.phone = connected_phone()
+                self.phone = connected_phone() or saved_phone()
             if self.phone:
                 try:
                     self.connect_to_ag()
@@ -556,7 +601,7 @@ def main():
     bridge = Bridge()
     hf = HandsFree(bus, bridge)
     bridge.down.on_filler = hf.reroute
-    hf.phone = connected_phone()
+    hf.phone = connected_phone() or saved_phone()
     pm = dbus.Interface(bus.get_object("org.bluez", "/org/bluez"),
                         "org.bluez.ProfileManager1")
     options = {

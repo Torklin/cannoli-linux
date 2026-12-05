@@ -353,3 +353,31 @@ daemon) with `docs/hfp-hf-plan.md` describing the parameters.
 Getting past this point needs something the host cannot see: the vendor driver (NDA) or a logic
 analyser on the PCM pins while a call is up, to learn what the chip needs in order to route the
 call.
+
+## The speaker and PCM1 do not coexist (2026-12-05, last experiments)
+
+Reproduced twice: with the link up and nothing playing to the speaker, `hw:0,7` carries the caller -
+a syllable envelope, 68-82 % of the energy in 300-1000 Hz, a 100-211 Hz fundamental, wave files
+confirmed by ear. The same link with any playback to `speaker` carries a flat ~3700-3800 level
+instead (no syllables, no pitch).
+
+Tried to break that correlation:
+
+| variant | result |
+|---|---|
+| `arecord \\| tee \\| aplay` (pipe) | filler |
+| `arecord` to a file + a separate player reading the file | filler |
+| player resampling 8 kHz to the speaker's native 48 kHz | filler (at a different pitch) |
+| uplink switched off, playback kept | filler (and with playback off as well, silence - no DL6 clock) |
+| half-duplex gate: microphones muted while the caller talks | filler |
+| both bridge start orders, 16 kHz instead of 8 kHz | filler / clicks |
+
+So the correlation is with the speaker being active, not with how the data is moved, and not with
+the uplink. Whether that is the AFE re-clocking PCM1 when `speaker` opens, or the amplifier's noise
+reaching the PCM bus, the host cannot tell apart from here. A speakerphone needs echo cancellation
+- stock does it with the chip's own AEC (`micHfp`) and the Voip stream, neither of which is reachable
+through this path.
+
+The useful residue: the call chain itself works (link accepted with our own Enhanced Accept, voice
+on PCM1, the caller heard us through the microphones), and the code that does it is
+`scripts/hfp-hf.py`, `scripts/hfp-play.py`, `scripts/hfp-up.py`.
