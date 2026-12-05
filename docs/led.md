@@ -237,3 +237,30 @@ to decode.
 
 Also checked: the four `brhgptlk_0..3` MTD partitions (256 KiB each, identical, starting `NANDCFG!`)
 are NAND configuration blocks, not LED firmware - the ring's manager really is in the SCP image.
+
+### The header fields come from the channel database (2026-12-05)
+
+`amf_encode_hdr` (libamf.so 0x6e08) fills the message header out of a database pointer `r2` and a
+second structure `r5`:
+
+| header offset | source | notes |
+|---|---|---|
+| 0 | protocol | `0x0C` or `0x09` or `0x02` depending on the channel type |
+| 1 (u32) | `[r2+0x8]` | endpoint/message id |
+| 5 (u32) | `[r2+0x10]` | |
+| 9 (u16) | `[r2+0xc]` | |
+| 0xb (u16) | `[r2+0x14]` | |
+| 0xd (u32) | `[r5+0x4]` | sequence counter |
+| 0x11 (u8) | 0 | |
+
+So the two ids (0xC0A10001/0xC0A10002) are only part of it: the rest is database state created by
+`aceAmf_init` -> `amf_create_channel_db`, and a per-send sequence number. Reconstructing those values
+is the remaining work; guessing the header (34 variants) did nothing on the ring.
+
+The kernel driver exposes debugfs counters at `/sys/kernel/debug/tinysys_ipc/`
+(`tx_complete_timeouts`, `tx_buffer_wait_timeouts`, `unexpected_seqnum_errors`, `kfifo_*`), which
+give a transport-level health check - after a 20-byte write to consumer 2 every counter stays at
+zero, so the mailbox path itself is fine and the build is only about the payload.
+
+Note: an `O_RDWR` open and a blocking read on the device can hang (the read side wants a specific
+buffer shape); use `O_WRONLY | O_NONBLOCK` for probes.
