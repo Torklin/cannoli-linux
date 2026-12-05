@@ -172,3 +172,16 @@ those string addresses.
 Next step: find the SCP function that parses the consumer's payload (the LED controller consumer is
 the natural anchor - it must validate the driver's header before dispatching a command id 0..0x15)
 and read the layout of the 24-byte MPC/AMF envelope off it.
+
+### Negative results from the same session
+
+* **No aipc anywhere.** `/lib/modules/5.4.86/` on the unit holds only the Wi-Fi/BT modules
+  (21 files, no aipc, no scp, no led), and `/proc/devices` has no aipc major. The Android
+  `/dev/aipc` path cannot be opened from this port.
+* **The LED strings are not reached by direct address materialisation.** Failing that, a wide
+  `auipc`/`lui`+`addi` scan (`tools/scp-xref.py`) over the 65 507 decoded instructions found 125
+  legitimate references into the 0x26000-0x2e000 data area, but **none** to `0x28571` (animagic) or
+  `0x29ca3` (`led_hal_led_ic_cnt`), even with a nine-instruction window. Two readings are possible:
+  the code reaches them through a base register loaded once per function (which the pair scan
+  misses), or the image is not a single contiguous mapping at load time. The next attempt should
+  follow the LED controller consumer's task in the firmware, not the strings.
