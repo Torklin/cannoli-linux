@@ -53,3 +53,19 @@ pcm.speaker {
 
 With `pcm.speaker` in `/etc/asound.conf`, `aplay -D speaker` accepts 44.1/48/96 kHz and resamples
 to 48 kHz.
+
+## Silent speaker with a working PCM: the amp's mute line
+
+After a Fire OS boot, or after the mute button has been used, the TAS2764 can come up muted at the
+hardware level. Everything then looks correct: `aplay -D speaker` succeeds, the AFE starts eTDM2,
+the codec logs `tas2764_dac_event active` and `tas2764_trigger command: 1`, and nothing is heard.
+
+The driver exposes `TAS2764 Force Unmute` (`numid=76`), which overrides the mute line:
+
+```
+amixer -c 0 cset numid=76 1
+```
+
+It is not sticky across a reboot, so `scripts/audio-unmute.sh` waits for `/dev/snd/controlC0` and
+sets it from `inittab` on every boot. Verified on the unit: after a reboot the control reads
+`values=1` and Bluetooth playback is audible.
