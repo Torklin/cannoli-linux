@@ -519,3 +519,33 @@ reported working. That suggests the SCP build decides whether the boot animation
 ours does, and the script image on this laptop is a FIT carrying the very firmware we disassembled
 (payload at 0xC4, identical to `scp-fw.bin`), so reflashing it would change nothing. Testing the
 hypothesis needs 8349's `scp.img`, which is not on disk and would have to come out of the OTA.
+
+## The ring was never the SCP (2026-12-05, the answer)
+
+The animation that repainted every write is a **kernel LED trigger**, not the co-processor:
+
+```
+$ cat /sys/class/leds/lp5036:ledmod_0/trigger
+none kbd-scrolllock ... timer [boot-anim]
+```
+
+`boot-anim` is a vendor trigger that arrives through the device tree (`linux,default-trigger` in the
+`lp5036` nodes). U-Boot has a function called `disable_boot_animation` that deletes exactly that
+property before starting Linux - which is why a slot-B boot on the TECHO5 image leaves the ring free,
+and why ours did not: the property was still there and the trigger kept repainting at its own rate.
+
+Take the trigger off and the ring is ours:
+
+```
+for i in $(seq 0 11); do echo none > /sys/class/leds/lp5036:ledmod_$i/trigger; done
+echo 255       > /sys/class/leds/lp5036:ledmod_3/brightness
+echo "0 255 0" > /sys/class/leds/lp5036:ledmod_3/color
+```
+
+Verified on the unit: a red ring held its colour indefinitely, and a single segment could be lit
+green while the rest stayed dark. The colour attribute takes `R G B` decimal; the driver clamps 255
+to 218.
+
+So the whole AMF/MPC trail in this document, while accurate as a description of Amazon's own stack,
+was **not** what stood in the way of driving the ring from Linux. FireOS may well use the SCP for
+its animations; a plain Linux boot does not need it at all.
