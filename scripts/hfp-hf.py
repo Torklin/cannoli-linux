@@ -113,13 +113,104 @@ def enhanced_setup(handle, **kw):
     return hci_cmd(0x043D, struct.pack("<H", handle) + esco_params(**kw))
 
 
+def hci_disconnect(handle, reason=0x16):
+    """Disconnect (0x0406); 0x16 is "connection terminated by local host"."""
+    return hci_cmd(0x0406, struct.pack("<H", handle) + bytes([reason]))
+
+
 # ---------------------------------------------------------------- PCM bridge
+class Downlink:
+    """arecord hw:0,7 -> speaker, with a level meter that tells voice from filler.
+
+    A real call has syllables: the level moves by more than 20 % between tenths of a second. The
+    chip's filler is a flat level, so a few seconds of flatness is the cue to rebuild the link.
+    """
+
+    def __init__(self, on_filler):
+        self.cap = None
+        self.play = None
+        self.on_filler = on_filler
+        self.levels = []
+        self.flat = 0.0
+        self.rate = 8000
+
+    def start(self, rate=8000):
+        self.rate = rate
+        self.cap = subprocess.Popen(
+            ["arecord", "-D", "hw:0,7", "-f", "S16_LE", "-c2", "-r%d" % rate,
+             "-B", "4000000", "-t", "raw"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.play = subprocess.Popen(
+            ["aplay", "-q", "-D", "speaker", "-f", "S16_LE", "-c2", "-r%d" % rate,
+             "-B", "200000", "-t", "raw"],
+            stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        os.set_blocking(self.cap.stdout.fileno(), False)
+        GLib.io_add_watch(self.cap.stdout.fileno(), GLib.IO_IN | GLib.IO_HUP, self._readable)
+        log("downlink: hw:0,7 -> speaker at %d Hz" % rate)
+
+    def _readable(self, fd, cond):
+        if cond & GLib.IO_HUP:
+            return False
+        try:
+            data = os.read(fd, self.rate // 10 * 4)     # 0.1 s of stereo 16 bit
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+        if not data:
+            return False
+        try:
+            self.play.stdin.write(data)
+            self.play.stdin.flush()
+        except (BrokenPipeError, ValueError):
+            pass
+        n = len(data) // 2
+        if n >= 2:
+            vals = struct.unpack("<%dh" % n, data[:n * 2])[0::2]
+            self._meter((sum(v * v for v in vals) / len(vals)) ** 0.5)
+        return True
+
+    def _meter(self, rms):
+        self.levels.append(rms)
+        if len(self.levels) > 20:
+            self.levels.pop(0)
+        if len(self.levels) < 20:
+            return
+        lo, hi = min(self.levels), max(self.levels)
+        if hi > 500 and hi - lo <= 0.2 * hi:            # flat and audible: filler
+            self.flat += 0.1
+            if self.flat >= 10.0:                       # give the phone time to route the audio
+                self.flat = 0.0
+                self.levels = []
+                self.on_filler()
+        else:
+            self.flat = 0.0
+
+    def alive(self):
+        return (self.cap is not None and self.cap.poll() is None
+                and self.play is not None and self.play.poll() is None)
+
+    def stop(self):
+        for p in (self.cap, self.play):
+            if p is not None:
+                try:
+                    p.kill()
+                except OSError:
+                    pass
+        self.cap = self.play = None
+        self.levels = []
+        self.flat = 0.0
+
+
 class Bridge:
-    def __init__(self):
-        self.procs = []
+    def __init__(self, on_filler=None):
+        self.up = None
+        self.active = False
+        self.dead = 0
+        self.down = Downlink(on_filler or (lambda: None))
 
     def start(self):
-        if self.procs and any(p.poll() is None for p in self.procs):
+        if self.alive():
             return
         # A2DP playback and the tap detector both hold devices a call needs
         subprocess.run("pkill -f btplay.sh ; pkill -f tapd.py", shell=True)
@@ -127,19 +218,43 @@ class Bridge:
         subprocess.run("amixer -c 0 cset numid=74 201", shell=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(1)
-        for script in ("/tmp/hfp_down.sh", "/tmp/hfp_up.sh"):
-            if os.path.exists(script):
-                self.procs.append(subprocess.Popen([script], stdout=subprocess.DEVNULL,
-                                                   stderr=subprocess.DEVNULL))
+        # DL6 first: it is what clocks PCM1, and UL5 delivers nothing without it
+        if os.path.exists("/tmp/hfp_up.sh"):
+            self.up = subprocess.Popen(["/tmp/hfp_up.sh"], stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+            time.sleep(1.5)
+        self.down.start()
+        self.active = True
+        self.dead = 0
         log("PCM1 bridge started")
 
+    def alive(self):
+        return (self.up is not None and self.up.poll() is None and self.down.alive())
+
+    def supervise(self):
+        """Restart the bridge only when a call is up and it has been dead for three checks."""
+        if not self.active:
+            return True
+        if self.alive():
+            self.dead = 0
+            return True
+        self.dead += 1
+        if self.dead >= 3:
+            log("bridge died; restarting")
+            self.dead = 0
+            self.stop()
+            self.start()
+        return True
+
     def stop(self):
-        for p in self.procs:
+        self.active = False
+        if self.up is not None:
             try:
-                p.kill()
+                self.up.kill()
             except OSError:
                 pass
-        self.procs = []
+            self.up = None
+        self.down.stop()
         subprocess.run("pkill -f 'hw:0,7' ; pkill -f 'hw:0,3'", shell=True)
         subprocess.run("amixer -c 0 cset numid=74 176", shell=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -156,6 +271,7 @@ class HandsFree(dbus.service.Object):
         self.state = "idle"
         self.queue = []
         self.phone = None
+        self.sco_handle = 0
         self.hci = open_hci()
         GLib.io_add_watch(self.hci.fileno(), GLib.IO_IN, self._hci_readable)
 
@@ -300,6 +416,26 @@ class HandsFree(dbus.service.Object):
             log("Enhanced Setup failed: %s" % e)
         self.bridge.start()
 
+    def _answer(self):
+        """Answer the ringing call here: the phone then has to route the audio to this link."""
+        if self.sco_handle == 0 and os.path.exists("/tmp/hfp_answer"):
+            log("answering the call here (ATA)")
+            self.send("ATA")
+        return False
+
+    def reroute(self):
+        """The link carries filler: ask the phone to route the call audio, without touching the link.
+
+        Dropping the eSCO link here ends the call on some phones, so the link is left alone.
+        """
+        now = time.time()
+        if now - getattr(self, "last_reroute", 0) < 20:
+            return
+        self.last_reroute = now
+        log("filler on PCM1 for 10 s: asking the phone to route the call audio")
+        if self.sock is not None:
+            self.send("AT+BCC")
+
     # HFP state machine
     def on_line(self, line):
         if line.startswith("+BRSF:"):
@@ -337,10 +473,15 @@ class HandsFree(dbus.service.Object):
             self.bridge.start()
         elif line == "RING":
             log("  ringing")
+            if os.path.exists("/tmp/hfp_answer"):
+                GLib.timeout_add_seconds(3, self._answer)
         elif line.startswith("+CIEV:"):
             log("  indicator %s" % line)
             if line.replace(" ", "") == "+CIEV:1,1":
                 self.start_voice_link()
+            elif line.replace(" ", "") == "+CIEV:1,0":
+                self.sco_handle = 0
+                self.bridge.stop()
         elif line.startswith("+CLIP:") or line.startswith("+CCWA:"):
             log("  %s" % line)
         elif line.startswith("ERROR"):
@@ -396,7 +537,10 @@ class HandsFree(dbus.service.Object):
             log("Sync Conn Complete: status 0x%02x handle 0x%04x %s type 0x%02x air mode 0x%02x  [%s]"
                 % (status, handle, bd, link_type, air_mode, data.hex()))
             if status == 0:
+                self.sco_handle = handle
                 self.bridge.start()
+            else:
+                log("the voice link was refused (0x%02x)" % status)
         return True
 
 
@@ -411,6 +555,7 @@ def main():
 
     bridge = Bridge()
     hf = HandsFree(bus, bridge)
+    bridge.down.on_filler = hf.reroute
     hf.phone = connected_phone()
     pm = dbus.Interface(bus.get_object("org.bluez", "/org/bluez"),
                         "org.bluez.ProfileManager1")
@@ -427,6 +572,7 @@ def main():
         return 1
     log("registered as Hands-Free (features 0x%02x), raw HCI ready" % HF_FEATURES)
     GLib.timeout_add_seconds(5, hf.retry_connect)
+    GLib.timeout_add_seconds(3, bridge.supervise)
     GLib.MainLoop().run()
     return 0
 

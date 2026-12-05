@@ -327,3 +327,29 @@ So the ceiling was never the chip: it was the malformed command. The chain that 
 Still open: the phone does not always route the call audio to the headset - in some calls the same
 path carries a flat filler (rms ~3800 for the whole call) instead of voice, so the routing has to be
 made reliable, and the uplink still needs a real check.
+
+## Where it stands (2026-12-05, end of the session)
+
+After the parameter fix one call carried real voice end to end: the link accepted with 0x043E, the
+SLC up, `hw:0,7` showing a syllable envelope with a 211 Hz fundamental, and the fragment played back
+through the speaker confirmed by ear. That proves the whole chain works.
+
+Reproducing it did not: in the calls after that the same link (same `Synchronous Connect Complete`,
+same air mode 0x02, same parameters) carried a flat filler instead of voice, the speaker echoed our
+own uplink, and the phone heard only quiet hiss. What was tried:
+
+* the bridge started in both orders, and the uplink disabled entirely (the speaker then went silent,
+  which shows the hiss in it was our own uplink coming back through the chip);
+* `ATA` auto-answer from the hands-free side, so the phone has to route the call to the link;
+* a filler watchdog: 10 s of flat level sends `AT+BCC` (the first version disconnected the eSCO link
+  instead, which ended the call - phones do not forgive that);
+* 16 kHz instead of 8 kHz (worse: clicks).
+
+So the remaining unknown is on the phone/controller side: why the same link sometimes carries the
+call and sometimes only filler. The host side is now in good shape - profile, SLC, outbound AG
+connection, Enhanced Accept/Setup, PCM1 bridge, watchdog - and the code is `scripts/hfp-hf.py` (the
+daemon) with `docs/hfp-hf-plan.md` describing the parameters.
+
+Getting past this point needs something the host cannot see: the vendor driver (NDA) or a logic
+analyser on the PCM pins while a call is up, to learn what the chip needs in order to route the
+call.
