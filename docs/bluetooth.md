@@ -182,7 +182,19 @@ A listening test on the recording settled one thing: **all three readings are hi
 the left slot as 16 bit linear, the right slot, and the left slot decoded as a CVSD bit stream. So the
 voice is not in a form this port can interpret yet. What the recording does show is that the data is
 *related* to the call (a 5 Hz speech-rate envelope in the left slot, and speech-band energy), which
-points at a frame-format mismatch rather than a dead interface. Two remaining candidates:
+points at a frame-format mismatch rather than a dead interface.
+
+A capture in 32 bit slots pinned the data down further: the stream is 78 % silence between calls, the
+activity starts exactly when the call starts, and the payload sits in the **high 16 bits** of each
+32 bit slot (the low half is `0x0000`/`0xff00`). So the controller really is putting the call on
+PCM1, as 16 bit words left-justified in a 32 bit frame — but reading those words as 16 bit linear
+(LE or BE), as 8 bit (low or high byte), as µ-law, as A-law, as a CVSD bit stream (several bit
+sources and offsets) or as any of the 16 possible bit shifts of the word produces hiss and crackle
+every time. The most likely explanation left is that the chip's frame timing (sync position, bit
+clock edge) does not match the AFE's `I2S / 16 bit / master` sampling, so the AFE captures the data
+on the wrong edges: noise that still follows the speech envelope.
+
+Two remaining candidates:
 
 * the controller's PCM frame differs from the AFE's `I2S / 16 bit / AFE master` (slot width, frame
   sync position, or the chip expecting to be master) — which would garble the downlink and leave the
