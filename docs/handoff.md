@@ -112,3 +112,18 @@ Bluetooth, tap table, ring, Home Assistant connection, LLM endpoint, Wyoming sat
   otherwise kills the write (`Status read failed (No such device)`), leaving a half-written volume.
 * One `fastboot` at a time: a stray process from an earlier attempt holds the USB device.
 * A boot loop is not fatal: every cold boot reopens the preloader window for about a second.
+
+## Tailscale on the board (2026-12-05)
+
+`scripts/tailstart.sh` runs from `inittab` and does three things in order: it waits for the network,
+sets the clock, and starts `tailscaled` followed by `tailscale up`.
+
+The clock matters because the board has no RTC and boots at 1970, which makes every TLS handshake
+fail. `rdate` and NTP do not get through this router (TCP/37 and UDP/123 are closed), so the time is
+taken from an HTTP `Date` header - the router itself answers one. With the clock right, `tailscale
+up` reconnects silently from the state kept on the persistent UBIFS volume at
+`/var/lib/bluetooth/tailscale`; the node shows up as `cannoli` on the tailnet.
+
+The web UI for the speaker runs on the Proxmox server, not on the board: container
+`cartridj-web` (192.168.100.20, port 8080) reaches the board over the tailnet and drives the ring and
+the status page through SSH. The source is `tools/cartridj-web.py`.
