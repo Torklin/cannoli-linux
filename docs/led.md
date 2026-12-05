@@ -499,3 +499,23 @@ stays at "off works, control does not".
 The unit was restored: original `uboot_a`/`uboot_b`, stock `system_a`, `boot-alpine.img` and
 `rootfs.squashfs` in `boot_b`/`system_b`, `select-b`, reboot. It came back on Alpine with the stock
 kernel, `wlan0` addressed, `btbridge` running and `lp50xx` bound.
+
+## The color attribute, measured (2026-12-05)
+
+The ring's LED class attribute takes **`R G B` in decimal**, not a hex string:
+
+```
+before: "0 0 226"     # what the SCP paints
+after:  "218 0 0"     # our "255 0 0" reached the chip
+later:  "0 0 226"     # 300 ms on, the SCP repaints
+```
+
+So a write with `FF0000` (the earlier attempt) was malformed, and even a correct one is overwritten
+within a third of a second. TECHO5 drives the Dot 5 ring through exactly this attribute
+(`ClassRingDir` in `echod/internal/hardware/led/led.go`), so their path is the same one.
+
+Their cannoli install also upgrades **TEE, SCP and MCUPM from the 8349 OTA**, and their slot-B ring is
+reported working. That suggests the SCP build decides whether the boot animation starts on its own:
+ours does, and the script image on this laptop is a FIT carrying the very firmware we disassembled
+(payload at 0xC4, identical to `scp-fw.bin`), so reflashing it would change nothing. Testing the
+hypothesis needs 8349's `scp.img`, which is not on disk and would have to come out of the OTA.
