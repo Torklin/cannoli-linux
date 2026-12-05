@@ -206,3 +206,34 @@ chips (0x30-0x33 on i2c-0, all `lp5036`) expose only the standard lp50xx LED cla
 So on this unit the ring is reachable only through the LED co-processor, and no published work
 takes that route from a non-stock system. That leaves the SCP protocol - the work this document
 maps out above - as the only open path.
+
+## Android's own transport, found (2026-12-05)
+
+The Android LED stack does not use `/dev/aipc` on this unit. `libacehal_amf.so` is the one library
+that mentions `tinysys`, and its symbols say it plainly:
+
+```
+amf_tinysys_intf_open / _sendto / _recvfrom / _ioctl / _close
+tinysys_dpk_threadReadInit          ("tinysys IPC read loop already running")
+/dev/tinysys_ipc_2                  <- the path it opens
+```
+
+So FireOS's chain is `ledcontroller -> libace_ledmgr (mpcAmf) -> libacehal_amf -> /dev/tinysys_ipc_2`,
+which is exactly the MPC consumer this document identified. The `/dev/aipc` string in
+`libace_aipc.so` belongs to another platform's path.
+
+`mpcAmf_init` (libace_ledmgr.so 0x50fc) builds two 32-bit ids for its channel:
+**0xC0A10001 and 0xC0A10002**, gets the header size from `aceAmf_getMsgSendHdrSize` and calls
+`aceAmf_init`. `amf_encode_hdr` (libamf.so 0x6e08) writes a **21-byte** header, packed: a protocol
+byte at 0, `u32` at 1, `u32` at 5, `u16` at 9, `u16` at 0xb, `u32` at 0xd, `u8` at 0x11 (a second
+branch writes `u8` at 0xf, `u32` at 0x10 and `u8` at 0x14). `amf_decode_protocol` accepts protocol
+values below 0x10.
+
+Tried with that knowledge: 34 messages of `[21-byte header][20-byte command]` with
+`id = 0x0D` (stopAllAnimations), protocol byte 0..0x10 and both orders of the two ids, all fields we
+could not derive left zero. **No visible change on the ring.** So the header carries more than the
+ids - the remaining fields come from the channel/endpoint databases at init, which is the next thing
+to decode.
+
+Also checked: the four `brhgptlk_0..3` MTD partitions (256 KiB each, identical, starting `NANDCFG!`)
+are NAND configuration blocks, not LED firmware - the ring's manager really is in the SCP image.
