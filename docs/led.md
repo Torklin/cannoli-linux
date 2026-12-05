@@ -264,3 +264,40 @@ zero, so the mailbox path itself is fine and the build is only about the payload
 
 Note: an `O_RDWR` open and a blocking read on the device can hang (the read side wants a specific
 buffer shape); use `O_WRONLY | O_NONBLOCK` for probes.
+
+## Inside the SCP: the validator and the LED handlers (2026-12-05)
+
+With the image disassembled and the string references resolved, the firmware's own messages are
+visible. The strings around the ring code, with their addresses:
+
+| address | string |
+|---|---|
+| 0x26561 | `%s:Stop all anim failed: %d` |
+| 0x2657d | `%s:Ledmgr::data_initConfig failed` |
+| 0x2659f | `%s:Ledmgr::Error, beam_idx %hhu param out of range to num_leds %hhu` |
+| 0x2662e | `data_getAnimationIndex` |
+| 0x26677 | `frame_init_static` |
+| 0x26689 | `setBrightnessMulti_mcuHal` |
+| 0x266a3 | `mpcAmf_initializeMpcBuffer` |
+| 0x266be | `mpcAmf_init` |
+| 0x266ca | `%s:Invalid user-type: %d` |
+| 0x2672e | `%s:Invalid amf protocol: %d` |
+| 0x26765 | `setBrightness_is31fl3246` |
+| 0x2677e | `getColor_is31fl3246` |
+| 0x267ac | `legacy_handler` |
+| 0x2680f | `Dispatcher %p on_msg: %p returned non zero status: %d` |
+| 0x2685d | `%s:Invalid anim idx: %u` |
+
+The code that uses them:
+
+* **0x18752** logs `Invalid amf protocol: %d` after `lbu a5, 0x7(sp)` - the protocol byte it checks
+  comes from **offset 7** of its parse buffer, not offset 0. Either the AP stack sends a prefix
+  before the AMF header, or the SCP parses a different structure than `amf_encode_hdr` builds.
+* **0xa58e** logs `Stop all anim failed` - the LED stop handler, so its caller is the command
+  dispatcher reached from the ring consumer.
+* **0x19be0** (`setBrightness_is31fl3246`) - the ring chip is an **ISSI IS31FL3246**, as on the
+  older Echos, not the LP5036 the LED class suggests.
+* **0x204fc** is the `legacy_handler` function.
+
+Next: read the `Stop all anim` handler and its caller (0xa58e and around) - its arguments show what
+the parsed message looks like, which is the payload layout this whole search is after.
