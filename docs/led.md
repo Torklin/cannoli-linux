@@ -549,3 +549,32 @@ to 218.
 So the whole AMF/MPC trail in this document, while accurate as a description of Amazon's own stack,
 was **not** what stood in the way of driving the ring from Linux. FireOS may well use the SCP for
 its animations; a plain Linux boot does not need it at all.
+
+## Playing Amazon's own animations (2026-12-05)
+
+The stock system carries the original Alexa ring animations in
+`/system/etc/led-resources/*.animation_bin` - 115 of them (`volume_step-*`, `ca-active-start_step-*`,
+`call_incoming`, `OTA_B_4`, `anim_start_phase2`, ...). The format is plain:
+
+```
+"animagictotl" + u32 frame count          (big-endian)
+repeated:
+  "fram" + u32 duration_ms + 36 bytes     12 segments x RGB
+  "loop"                                  loop point, no payload
+```
+
+`tools/animagic.py` replays a file on the ring through `/sys/class/leds/lp5036:ledmod_N/color`, and
+the image now ships:
+
+* `/usr/local/bin/animagic.py` and `/usr/local/bin/ringplay` (with `/usr/bin` symlinks),
+* `/usr/share/led-resources/` with all 115 animations,
+* `/etc/ring-off.sh`, run from `inittab`, which drops the `boot-anim` trigger on every boot.
+
+```
+ringplay list                  # all animation names
+ringplay volume_step-10        # the numeric prefix may be omitted
+ringplay 107.anim_start_phase2 --once
+```
+
+Verified on the unit: the boot animation replays frame for frame, `volume_step-10` plays its two
+frames with the loop point honoured, and the ring stays quiet afterwards.
