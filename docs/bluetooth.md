@@ -301,3 +301,29 @@ route (PCM1) only ever carries filler.
 Files: `scripts/hfp-hf.py` (the daemon, stages 1-3), `docs/hfp-hf-plan.md` (the plan and the exact
 HCI parameters). The daemon runs from `/tmp` on the unit with `PYTHONPATH=/tmp/pylibs` (the
 py3-dbus and py3-gobject3 packages extracted from Alpine, since the rootfs is read-only).
+
+## It works (2026-12-05)
+
+The blocker was our own: `esco_params` had lost its `transmit_bandwidth` field to a stray line
+continuation, so every Enhanced Accept went out four bytes short - the controller parsed the rest of
+the block shifted and fell back to A-law with filler on the PCM pins. With the parameter block built
+correctly, the same call gives **voice**:
+
+* `Synchronous Connect Complete` status 0x00 for the link we accept with **0x043E** (data path PCM,
+  transport unit 16, latency 13, packets 0x0388, retransmission 2).
+* `arecord -D hw:0,7 -f S16_LE -c2 -r8000` during the call: a syllable envelope (rms ~1200 in
+  speech, ~4 in the pauses), 82 % of the energy in 300-1000 Hz, fundamental **211 Hz with strength
+  0.49** - a voice, not noise.
+* Playing that 12 s fragment back through `speaker` at full volume was confirmed by ear: the caller
+  is audible on the Echo's speaker.
+
+So the ceiling was never the chip: it was the malformed command. The chain that works is
+
+1. the hands-free daemon (`scripts/hfp-hf.py`) owns the SLC and the link,
+2. the chip decodes the air audio to 8 kHz linear PCM on `UL5` (`hw:0,7`),
+3. `arecord hw:0,7` -> `speaker` plays the caller,
+4. the microphones -> `plughw:0,3` (`DL6`) feed the chip's encoder for the uplink.
+
+Still open: the phone does not always route the call audio to the headset - in some calls the same
+path carries a flat filler (rms ~3800 for the whole call) instead of voice, so the routing has to be
+made reliable, and the uplink still needs a real check.

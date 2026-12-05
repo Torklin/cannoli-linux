@@ -43,6 +43,16 @@ def connected_phone():
     return None
 
 
+def acl_handle():
+    """The ACL connection handle, needed by Enhanced Setup."""
+    try:
+        out = subprocess.run(["hcitool", "con"], capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return 0
+    m = re.search(r"handle (\d+)", out)
+    return int(m.group(1)) if m else 0
+
+
 def log(*a):
     print(*a)
     sys.stdout.flush()
@@ -61,30 +71,46 @@ def open_hci():
     return s
 
 
-def enhanced_accept(bdaddr, unit=16):
-    """Enhanced Accept Synchronous Connection (0x043e) with Android's mSBC T2 parameters."""
+def esco_params(coding=0x05, frame=60, tx_bw=8000, rx_bw=8000,
+                in_bw=32000, out_bw=32000, unit=16, latency=13,
+                pkt=0x0388, retrans=2):
+    """The parameter block shared by Enhanced Setup (0x043d) and Enhanced Accept (0x043e)."""
     p = bytearray()
-    p += bytes(reversed(bytes.fromhex(bdaddr.replace(":", ""))))  # bdaddr, little-endian on the wire
-    p += struct.pack("<I", 8000)        # transmit_bandwidth
-    p += struct.pack("<I", 8000)        # receive_bandwidth
-    p += bytes([0x05, 0, 0, 0, 0])      # transmit_coding_format: mSBC
-    p += bytes([0x05, 0, 0, 0, 0])      # receive_coding_format: mSBC
-    p += struct.pack("<H", 60)          # transmit_codec_frame_size
-    p += struct.pack("<H", 60)          # receive_codec_frame_size
-    p += struct.pack("<I", 32000)       # input_bandwidth
-    p += struct.pack("<I", 32000)       # output_bandwidth
-    p += bytes([0x04, 0, 0, 0, 0])      # input_coding_format: linear PCM
-    p += bytes([0x04, 0, 0, 0, 0])      # output_coding_format: linear PCM
-    p += struct.pack("<H", 16)          # input_coded_data_size
-    p += struct.pack("<H", 16)          # output_coded_data_size
-    p += bytes([0x02, 0x02])            # input/output_pcm_data_format: 2's complement
-    p += bytes([0x00, 0x00])            # input/output_pcm_payload_msb_position
-    p += bytes([0x01, 0x01])            # input/output_data_path: PCM
-    p += bytes([unit, unit])            # input/output_transport_unit_size
-    p += struct.pack("<H", 13)          # max_latency
-    p += struct.pack("<H", 0x0388)      # packet_types
-    p += bytes([0x02])                  # retransmission_effort: link quality
-    return bytes([0x01]) + struct.pack("<H", 0x043E) + bytes([len(p)]) + bytes(p)
+    p += struct.pack("<I", tx_bw)        # transmit_bandwidth
+    p += struct.pack("<I", rx_bw)        # receive_bandwidth
+    p += bytes([coding, 0, 0, 0, 0])     # transmit_coding_format
+    p += bytes([coding, 0, 0, 0, 0])     # receive_coding_format
+    p += struct.pack("<H", frame)        # transmit_codec_frame_size
+    p += struct.pack("<H", frame)        # receive_codec_frame_size
+    p += struct.pack("<I", in_bw)        # input_bandwidth
+    p += struct.pack("<I", out_bw)       # output_bandwidth
+    p += bytes([0x04, 0, 0, 0, 0])       # input_coding_format: linear PCM
+    p += bytes([0x04, 0, 0, 0, 0])       # output_coding_format: linear PCM
+    p += struct.pack("<H", 16)           # input_coded_data_size
+    p += struct.pack("<H", 16)           # output_coded_data_size
+    p += bytes([0x02, 0x02])             # input/output_pcm_data_format: 2's complement
+    p += bytes([0x00, 0x00])             # input/output_pcm_payload_msb_position
+    p += bytes([0x01, 0x01])             # input/output_data_path: PCM
+    p += bytes([unit, unit])             # input/output_transport_unit_size
+    p += struct.pack("<H", latency)      # max_latency
+    p += struct.pack("<H", pkt)          # packet_types
+    p += bytes([retrans])                # retransmission_effort
+    return bytes(p)
+
+
+def hci_cmd(opcode, payload):
+    return bytes([0x01]) + struct.pack("<H", opcode) + bytes([len(payload)]) + payload
+
+
+def enhanced_accept(bdaddr, **kw):
+    """Enhanced Accept Synchronous Connection (0x043e)."""
+    bd = bytes(reversed(bytes.fromhex(bdaddr.replace(":", ""))))
+    return hci_cmd(0x043E, bd + esco_params(**kw))
+
+
+def enhanced_setup(handle, **kw):
+    """Enhanced Setup Synchronous Connection (0x043d) - the initiator's side."""
+    return hci_cmd(0x043D, struct.pack("<H", handle) + esco_params(**kw))
 
 
 # ---------------------------------------------------------------- PCM bridge
@@ -97,8 +123,11 @@ class Bridge:
             return
         # A2DP playback and the tap detector both hold devices a call needs
         subprocess.run("pkill -f btplay.sh ; pkill -f tapd.py", shell=True)
+        # the speaker sits at -12 dB by default; a call wants it open
+        subprocess.run("amixer -c 0 cset numid=74 201", shell=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(1)
-        for script in ("/tmp/hfp_cap.sh", "/tmp/hfp_up.sh"):
+        for script in ("/tmp/hfp_down.sh", "/tmp/hfp_up.sh"):
             if os.path.exists(script):
                 self.procs.append(subprocess.Popen([script], stdout=subprocess.DEVNULL,
                                                    stderr=subprocess.DEVNULL))
@@ -112,6 +141,8 @@ class Bridge:
                 pass
         self.procs = []
         subprocess.run("pkill -f 'hw:0,7' ; pkill -f 'hw:0,3'", shell=True)
+        subprocess.run("amixer -c 0 cset numid=74 176", shell=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         log("PCM1 bridge stopped")
 
 
@@ -249,6 +280,26 @@ class HandsFree(dbus.service.Object):
                     log("connect retry: %s" % e)
         return True
 
+    def start_voice_link(self):
+        """Call became active: set the synchronous link up ourselves, as the initiator.
+
+        CVSD first (the reference measured cannoli delivering 8 kHz linear PCM on this path);
+        Android's CVSD S3 parameters.
+        """
+        handle = acl_handle()
+        if not handle:
+            log("no ACL handle; cannot set up the voice link")
+            return
+        cmd = enhanced_setup(handle, coding=0x02, frame=60, tx_bw=8000, rx_bw=8000,
+                             in_bw=16000, out_bw=16000, unit=0, latency=10,
+                             pkt=0x030F, retrans=2)
+        try:
+            self.hci.send(cmd)
+            log("sent Enhanced Setup (0x043d) handle 0x%04x, %d bytes" % (handle, len(cmd)))
+        except OSError as e:
+            log("Enhanced Setup failed: %s" % e)
+        self.bridge.start()
+
     # HFP state machine
     def on_line(self, line):
         if line.startswith("+BRSF:"):
@@ -288,6 +339,8 @@ class HandsFree(dbus.service.Object):
             log("  ringing")
         elif line.startswith("+CIEV:"):
             log("  indicator %s" % line)
+            if line.replace(" ", "") == "+CIEV:1,1":
+                self.start_voice_link()
         elif line.startswith("+CLIP:") or line.startswith("+CCWA:"):
             log("  %s" % line)
         elif line.startswith("ERROR"):
