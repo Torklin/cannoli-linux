@@ -578,3 +578,28 @@ ringplay 107.anim_start_phase2 --once
 
 Verified on the unit: the boot animation replays frame for frame, `volume_step-10` plays its two
 frames with the loop point honoured, and the ring stays quiet afterwards.
+
+### Colour profiles
+
+The animation files are plain RGB, so any palette is a recolour rather than new content. The player
+rotates the hue of every pixel in HSV, which keeps the animation's shape and brightness intact and
+leaves white white (it has no saturation to rotate):
+
+| profile | hue shift | stock blue/white becomes |
+|---|---|---|
+| `stock` | 0 | blue / white |
+| `red` | +130 | red / pink |
+| `green` | +240 | green / yellow-green |
+| `yellow` | +180 | yellow / orange |
+| `purple` | +60 | purple |
+| `cyan` | -60 | cyan |
+
+```
+ringplay volume_step-10 --profile green
+ringplay call_incoming --profile red --once
+ringplay 107.anim_start_phase2 --set 255 120 0     # one flat colour, brightness kept
+ringplay volume_step-10 --hue 90 --sat 0.7 --gain 0.8
+```
+
+Measured on the unit: `--hue 130` turns the stock blue into red/pink, `--hue 240` into
+green/yellow-green, and the boot animation stays frame-accurate under either.
