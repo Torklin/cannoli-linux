@@ -213,8 +213,20 @@ MediaTek author writes plainly: *"currently, SCO is only supported by mt7921, we
 subject to 'Bluetooth: mt7921s: Enable SCO over I2S function' to avoid any misunderstanding"*
 ([lore.kernel.org](https://lore.kernel.org/linux-bluetooth/1640022750-16263-1-git-send-email-sean.wang@mediatek.com/t/)).
 The code path confirms it: `btsdio_mtk_sco_setting()` sits under `case 0x7921:` and the
-`case 0x7663/0x7668` branch never calls it. MediaTek's MT7663 Yocto documentation likewise lists
-BT SCO among the functions *not supported* for that module.
+`case 0x7663/0x7668` branch never calls it.
+
+MediaTek's own MT7663 module documentation is even more explicit: it lists **BT SCO** among the
+functions *not supported* for that module and calls out that the only driver which does support it
+is NDA-gated
+([genio.mediatek.com — MT7663 Module](https://genio.mediatek.com/doc/iot-yocto/latest/sw/yocto/app-dev/Wi-Fi/Wi-Fi-Module-MT7663.html)):
+
+> Advanced system related functions such as module reset, **BT SCO**, and wake on wireless are not
+> supported … There are no usable open-source drivers and software stacks for the MT7663S module.
+> Proprietary software is necessary to operate the MT7663S module. Access to these software stacks
+> requires an NDA agreement.
+
+[elsangithub/mt7663-driver](https://github.com/elsangithub/mt7663-driver) is the Wi-Fi half only
+(an SDIO Wi-Fi DKMS driver for Amlogic boards) and carries nothing for SCO.
 
 The upstream command is `0xFC72` with `struct btmtk_sco { clock_config, transmit_format_config,
 channel_format_config, channel_select_config }` (`0x49`, `0x80` for MT7921). The vendor driver in
