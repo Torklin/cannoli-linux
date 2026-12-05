@@ -206,6 +206,25 @@ Both need the controller's PCM configuration, which is what `btmtk_sdio_set_audi
 PCM setting" and that default does not match the AFE. On the AFE side the format is not negotiable
 without a kernel change: the machine driver pins `I2S | NB_NF | CBS_CFS`.
 
+### What MediaTek says
+
+The mainline SCO-over-I2S patch for this driver covers **MT7921 only**. In the review thread the
+MediaTek author writes plainly: *"currently, SCO is only supported by mt7921, we will change the
+subject to 'Bluetooth: mt7921s: Enable SCO over I2S function' to avoid any misunderstanding"*
+([lore.kernel.org](https://lore.kernel.org/linux-bluetooth/1640022750-16263-1-git-send-email-sean.wang@mediatek.com/t/)).
+The code path confirms it: `btsdio_mtk_sco_setting()` sits under `case 0x7921:` and the
+`case 0x7663/0x7668` branch never calls it. MediaTek's MT7663 Yocto documentation likewise lists
+BT SCO among the functions *not supported* for that module.
+
+The upstream command is `0xFC72` with `struct btmtk_sco { clock_config, transmit_format_config,
+channel_format_config, channel_select_config }` (`0x49`, `0x80` for MT7921). The vendor driver in
+this unit sends its own variant — `btmtk_sdio_set_audio_slave` with mode `0x13` — for MT7663, and
+that is what puts the voice on the PCM bus in a layout the AFE cannot read.
+
+So HFP call audio on MT7663 is not a configuration this port is missing: it is a path the vendor
+never supported on this chip. That closes the investigation unless the frame format is recovered
+with a logic analyser on the PCM pins.
+
 ### Next
 
 1. Reverse the audio configuration the driver accepts (`btmtk_sdio_set_audio`,
