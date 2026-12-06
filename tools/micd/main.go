@@ -92,6 +92,7 @@ var (
 	painted = -1
 	muted   bool
 	lastHit    time.Time
+	ducked     bool
 	lastWake   time.Time
 	prevRms    = 0.0
 	micCh      = 0
@@ -333,6 +334,11 @@ func onWake() {
 	}
 	listenStart = time.Now()
 	ringState = 1 // listening
+	// the stock unit ducks what is playing while it listens, so it can hear the command
+	if !ducked {
+		ducked = true
+		setSoftvol(readLevel() / 4)
+	}
 	windowTill = time.Now().Add(time.Duration(windowSecs * float64(time.Second)))
 	openWindow()
 	// the whole ring lights up, the way the stock unit does while it waits for a command
@@ -786,6 +792,10 @@ func main() {
 					} else if now.After(windowTill) {
 						ringState = 2 // fading
 						fadeStart = now
+						if ducked {
+							ducked = false
+							setSoftvol(readLevel())
+						}
 						if !paintCascade() {
 							ringState = 0
 							blackout()
