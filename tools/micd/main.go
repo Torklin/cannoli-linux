@@ -48,6 +48,8 @@ var (
 	vuGate     = envFloat("TAP_VU_GATE", 60)
 	vuMax      = envFloat("TAP_VU_MAX", 900)
 	windowSecs = envFloat("MIC_WINDOW", 3)
+	// a hard cap on one listening turn: nothing should keep the ring awake for minutes
+	maxListen = time.Duration(envFloat("MIC_MAX_LISTEN", 12) * float64(time.Second))
 	debugEvery = int(envFloat("MIC_DEBUG", 0))
 	cutoff     = envFloat("MIC_CUTOFF", 0.75)
 
@@ -145,7 +147,8 @@ var (
 	//   idle      dark, waiting for the wake word
 	//   listening the whole ring lit, the stock level frames while you speak
 	//   fading    the stock cascade out when the command window closes
-	ringState  = 0
+	ringState   = 0
+	listenStart time.Time
 	windowTill time.Time
 	fadeStart  time.Time
 )
@@ -326,6 +329,7 @@ func onWake() {
 		openWindow()
 		return
 	}
+	listenStart = time.Now()
 	ringState = 1 // listening
 	windowTill = time.Now().Add(time.Duration(windowSecs * float64(time.Second)))
 	openWindow()
@@ -383,6 +387,95 @@ func killStaleCapture() {
 		}
 	}
 }
+// Volume keys. micd is the only process that touches the ring and the inputs, so the keys
+// live here too: the Python daemon that used to own them was a second painter, and two
+// painters on one ring is exactly what made the animations overlap and freeze.
+func volumeKeys() {
+	f, err := os.Open("/dev/input/event3")
+	if err != nil {
+		logf("volume keys: %v", err)
+		return
+	}
+	defer f.Close()
+	var ev [16]byte
+	for {
+		if _, err := io.ReadFull(f, ev[:]); err != nil {
+			break
+		}
+		etype := uint16(ev[8]) | uint16(ev[9])<<8
+		code := uint16(ev[10]) | uint16(ev[11])<<8
+		value := int32(uint32(ev[12]) | uint32(ev[13])<<8 | uint32(ev[14])<<16 | uint32(ev[15])<<24)
+		if etype != 1 || value != 1 {
+			continue
+		}
+		switch code {
+		case 115:
+			volumeStep(+1)
+		case 114:
+			volumeStep(-1)
+		}
+	}
+}
+
+func volumeStep(delta int) {
+	lvl := readLevel() + delta
+	if lvl < 0 {
+		lvl = 0
+	}
+	if lvl > 30 {
+		lvl = 30
+	}
+	writeLevel(lvl)
+	setSoftvol(lvl)
+	playBeep()
+	exec.Command("/usr/local/bin/ringplay", fmt.Sprintf("volume_step-%02d", lvl), "--once").Start()
+	logf("volume %d/30", lvl)
+}
+
+func readLevel() int {
+	b, err := os.ReadFile("/tmp/ring.level")
+	if err != nil {
+		return 15
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		return 15
+	}
+	return n
+}
+
+func writeLevel(n int) {
+	os.WriteFile("/tmp/ring.level", []byte(strconv.Itoa(n)), 0o644)
+}
+
+// setSoftvol turns the ALSA softvol control, resolved by name because ALSA renumbers
+// controls across boots.
+func setSoftvol(level int) {
+	out, err := exec.Command("amixer", "-c", "0", "controls").Output()
+	if err != nil {
+		return
+	}
+	numid := ""
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.Contains(line, "name='Softvol'") {
+			if i := strings.Index(line, "numid="); i >= 0 {
+				numid = strings.TrimSuffix(strings.Fields(line[i+6:])[0], ",")
+			}
+			break
+		}
+	}
+	if numid == "" {
+		return
+	}
+	raw := level * 99 / 30
+	exec.Command("amixer", "-c", "0", "cset", "numid="+numid, strconv.Itoa(raw)).Run()
+}
+
+// playBeep is the sound the stock unit makes while it changes volume: the same tone at the
+// level just chosen, because it goes through the same softvol.
+func playBeep() {
+	exec.Command("aplay", "-q", "-D", "speaker", "/usr/share/sounds/volume.wav").Run()
+}
 func main() {
 	if !oneInstance() {
 		logf("another micd is running, exiting")
@@ -434,9 +527,11 @@ func main() {
 		}()
 	}
 
+	go volumeKeys()
+
 	logf("listening on %s, model %s at %.0f Hz", dev, modelPath, modelRate)
 	for {
-		cmd := exec.Command("arecord", "-D", dev, "-f", "S16_LE",
+		cmd := exec.Command("arecord", "-D", dev, "-f", "S32_LE",
 			"-c", strconv.Itoa(channels), "-r", strconv.Itoa(rateSample), "-t", "raw")
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
@@ -559,11 +654,33 @@ func main() {
 			}
 			rms := math.Sqrt(energy / float64(count))
 
+			// How broadband the block is: a knock or a machine is noisy, a voice is
+			// harmonic. The tap detector wants the first, the ring wants the second.
+			hfEnergy, prevS := 0.0, 0.0
+			for i := 0; i < blockFrame; i += 4 {
+				s := float64(mono[i])
+				d := s - prevS
+				hfEnergy += d * d
+				prevS = s
+			}
+			hfRatio := 0.0
+			if energy > 0 {
+				hfRatio = hfEnergy / energy
+			}
+
 			if vuOn && !muted && !animtoolRunning() {
 				now := time.Now()
 				switch ringState {
 				case 1: // listening: whole ring lit, level frames while you speak
-					if rms >= vuGate {
+					// Only speech keeps the window open. A washing machine sits above the
+					// gate for minutes, and the ring used to follow it forever; speech is
+					// harmonic (a slow-moving signal), so the high-frequency ratio tells
+					// it apart from the noise a machine makes.
+					speech := rms >= vuGate && hfRatio < 0.5
+					if now.Sub(listenStart) > maxListen {
+						speech = false
+					}
+					if speech {
 						lv := math.Pow(math.Min(1, (rms-vuGate)/(vuMax-vuGate)), 0.6)
 						if lv > level {
 							level = lv
