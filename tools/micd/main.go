@@ -28,9 +28,9 @@ import (
 )
 
 const (
-	rateSample = 48000
-	channels   = 4
-	frameSize  = 2
+	rateSample = 96000
+	channels   = 6
+	frameSize  = 4 // S32_LE: the converter's samples are left-aligned in 32 bits
 	blockBytes = rateSample / 100 * channels * frameSize
 	blockFrame = rateSample / 100
 
@@ -40,9 +40,9 @@ const (
 )
 
 var (
-	dev        = env("MIC_DEV", "hw:0,8")
+	dev        = env("MIC_DEV", "hw:0,9")
 	modelPath  = env("MIC_MODEL", "/usr/share/mww/alexa.tflite")
-	modelRate  = envFloat("MIC_MODEL_RATE", 12000)
+	modelRate  = envFloat("MIC_MODEL_RATE", 18000)
 	wakeScript = env("MIC_WAKE", "/usr/local/bin/wake.sh")
 	vuOn       = env("TAP_VU", "1") != "0"
 	vuGate     = envFloat("TAP_VU_GATE", 60)
@@ -57,6 +57,12 @@ var (
 	spkOn      = env("TAP_SPK_ON", "176")
 )
 
+// sample32 reads one S32_LE sample and keeps its top half: the converter's samples are
+// left-aligned, so the model wants exactly these 16 bits.
+func sample32(b []byte, off int) int16 {
+	v := int32(uint32(b[off]) | uint32(b[off+1])<<8 | uint32(b[off+2])<<16 | uint32(b[off+3])<<24)
+	return int16(v >> 16)
+}
 func env(k, def string) string {
 	if v := os.Getenv(k); v != "" {
 		return v
@@ -82,6 +88,7 @@ var (
 	painted = -1
 	muted   bool
 	lastHit    time.Time
+	lastWake   time.Time
 	prevRms    = 0.0
 	micCh      = 0
 	micEnergy  = 0.0
@@ -312,6 +319,13 @@ func amixer(value string) {
 
 func onWake() {
 	logf("WAKE")
+	if ringState == 1 {
+		// already listening: keep the window open, but do not repaint the whole ring
+		// over the level frames that are on it
+		windowTill = time.Now().Add(time.Duration(windowSecs * float64(time.Second)))
+		openWindow()
+		return
+	}
 	ringState = 1 // listening
 	windowTill = time.Now().Add(time.Duration(windowSecs * float64(time.Second)))
 	openWindow()
@@ -387,6 +401,9 @@ func main() {
 	}
 
 	loadGraphics()
+	// the ring keeps whatever it showed across a reboot; start dark like the stock unit
+	lastStep = -5
+	paintFrame(stepFrame{})
 
 	wwHost := env("MIC_WW_HOST", "")
 	var conn net.Conn
@@ -451,13 +468,14 @@ func main() {
 			// The three microphone channels are not in phase, so summing them cancels the
 			// voice; picking the loudest one adaptively is what helps instead. A channel
 			// has to be clearly louder to take over, so it does not flip mid-word.
+			// UL9 hands out S32 samples, left-aligned: the top 16 bits are the sample.
 			mono := make([]int16, blockFrame)
 			bestCh, bestE := micCh, 0.0
 			for c := 0; c < 3; c++ {
 				e := 0.0
 				for i := 0; i < blockFrame; i += 4 {
-					off := i*channels*2 + c*2
-					s := float64(int16(uint16(block[off]) | uint16(block[off+1])<<8))
+					off := (i*channels + c) * 4
+					s := float64(sample32(block, off))
 					e += s * s
 				}
 				if e > bestE {
@@ -469,9 +487,10 @@ func main() {
 			}
 			micEnergy = micEnergy*0.9 + bestE*0.1
 			for i := 0; i < blockFrame; i++ {
-				off := i*channels*2 + micCh*2
-				mono[i] = int16(uint16(block[off]) | uint16(block[off+1])<<8)
-				pending = append(pending, block[off], block[off+1])
+				off := (i*channels + micCh) * 4
+				mono[i] = sample32(block, off)
+				lo := byte(uint16(mono[i]))
+				pending = append(pending, lo, byte(uint16(mono[i])>>8))
 			}
 			for len(pending) >= 1920 {
 				stream(conn, pending[:1920])
@@ -508,7 +527,13 @@ func main() {
 				pos += ratio
 				if len(chunk) >= 120 {
 					if det != nil && det.ProcessAudio(chunk) {
-						onWake()
+						// The model can keep scoring a sound as the word; without this the ring
+						// is repainted by a wake every few frames and stops following the voice.
+						if time.Since(lastWake) > 1500*time.Millisecond {
+							lastWake = time.Now()
+							det.Reset()
+							onWake()
+						}
 					}
 					chunk = chunk[:0]
 				}
