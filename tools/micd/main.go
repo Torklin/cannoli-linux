@@ -396,9 +396,9 @@ func killStaleCapture() {
 // on event1 as EV_SW code 14; the stock unit answers with a red ring, and so did the Python
 // daemon this replaced - the bit that got lost when the ring changed hands.
 func muteSwitch() {
-	f, err := os.Open("/dev/input/event1")
+	f, err := os.Open("/dev/input/event2")
 	if err != nil {
-		logf("mute switch: %v", err)
+		logf("mute button: %v", err)
 		return
 	}
 	defer f.Close()
@@ -410,10 +410,12 @@ func muteSwitch() {
 		etype := uint16(ev[8]) | uint16(ev[9])<<8
 		code := uint16(ev[10]) | uint16(ev[11])<<8
 		value := int32(uint32(ev[12]) | uint32(ev[13])<<8 | uint32(ev[14])<<16 | uint32(ev[15])<<24)
-		if etype != 5 || code != 14 {
+		// The button is momentary: one press sends the switch to 1 and back to 0. Treating
+		// those as states turned a press into "red then dark", so a press toggles instead.
+		if etype != 1 || code != 113 || value != 1 {
 			continue
 		}
-		muted = value != 0
+		muted = !muted
 		if muted {
 			paintSolid(255, 0, 0)
 		} else {
