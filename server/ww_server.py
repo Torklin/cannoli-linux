@@ -30,10 +30,17 @@ print("connected from", addr, flush=True)
 
 
 def wake():
-    subprocess.Popen(["ssh", "-i", KEY, "-o", "StrictHostKeyChecking=no",
-                      "-o", "UserKnownHostsFile=/dev/null", "-o", "BatchMode=yes",
-                      BOARD, "sh " + WAKE],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    """Tell the board. The answer goes back over the same socket, so the host needs no
+    key to the board and the board decides what a wake event looks like."""
+    try:
+        conn.sendall(b"WAKE\n")
+    except OSError:
+        pass
+    if os.environ.get("WW_SSH", "") not in ("", "0"):
+        subprocess.Popen(["ssh", "-i", KEY, "-o", "StrictHostKeyChecking=no",
+                          "-o", "UserKnownHostsFile=/dev/null", "-o", "BatchMode=yes",
+                          BOARD, "sh " + WAKE],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 raw_buf = np.zeros(0, dtype=np.float32)
