@@ -672,3 +672,14 @@ routing first.
 What this port does instead: capture `hw:0,8`, adaptively pick the loudest of the three live
 microphone channels (they are not in phase, so summing them cancels the voice), apply an AGC
 before the model, and score the word on the device with microWakeWord's `alexa` v2 model.
+
+## Beamforming across the UL9 microphones
+
+`tools/beamtest/main.go` is the measuring stick for this: it reads a six-channel S32 capture,
+estimates the delay between the microphones over the loudest window, forms a delay-and-sum
+beam, and scores ch0 alone, the raw sum, and the aligned sum through the same model. The raw
+sum is there to keep us honest — the channels are not in phase, and summing them was measured
+to cancel the voice during this port, so it should score worst.
+
+It is not wired into `micd` yet: the point is to know whether the beam earns its cost on this
+array before it becomes a permanent part of the capture loop.
