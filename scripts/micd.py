@@ -81,8 +81,15 @@ def open_window(seconds=WINDOW_SECONDS):
         f.write("%f" % (time.time() + seconds))
 
 
+_painted = -1
+
+
 def paint(level, colour=VU_COLOUR):
+    global _painted
     n = int(round(level * VU_SEGMENTS))
+    if n == _painted:
+        return
+    _painted = n
     r, g, b = colour
     for i in range(VU_SEGMENTS):
         on = i < n
@@ -208,18 +215,24 @@ def main():
             if sock is None and WW_HOST and int(time.time()) % 5 == 0:
                 sock = wake_socket()
 
-            peak = max(abs(min(a)), abs(max(a)))
-            energy = sum(x * x for x in a)
+            # Work on every fourth sample: on this CPU a full pass over the block costs
+            # more than the block lasts, and the capture then falls behind real time
+            # (the stream arrived at 29k instead of 48k samples a second).
+            s = a[::4]
+            peak = max(abs(min(s)), abs(max(s)))
+            energy = sum(x * x for x in s)
             if energy == 0:
                 continue
-            rms = math.sqrt(energy / len(a))
-            hf = 0
-            prev_sample = a[0]
-            for sample in a:
-                d = sample - prev_sample
-                hf += d * d
-                prev_sample = sample
-            hf_ratio = hf / energy
+            rms = math.sqrt(energy / len(s))
+            hf_ratio = 0.0
+            if peak > TAP_PEAK_MIN:
+                hf = 0
+                prev_sample = s[0]
+                for sample in s:
+                    d = sample - prev_sample
+                    hf += d * d
+                    prev_sample = sample
+                hf_ratio = hf / energy
 
             if VU:
                 vu(rms, muted)
