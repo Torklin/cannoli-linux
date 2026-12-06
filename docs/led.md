@@ -647,3 +647,28 @@ speech is visible instead of only shouting.
 
 It is off unless `TAP_VU=1`, which `/etc/tapd.conf` sets, and `tap-start.sh` exports. It stays quiet
 while `animtool` is painting the ring and while the unit is muted, so it never fights another player.
+
+## How TECHO5 does the microphone array
+
+Their cannoli support documents the differences plainly (`echod/internal/hardware/mic/device_cannoli.go`):
+
+* the capture is **card 0, device 9** — six channels at 96 kHz: the first three are the
+  microphones, the last two are a reference of what the speaker plays, used for echo
+  cancellation;
+* on that path the stream runs at the rate it is asked for, unlike `hw:0,8` here, which
+  delivers faster than 48 kHz;
+* they run a **superdirective beamformer** (`steered_mix.go`, ~213 lines over their own
+  `array` helper): one beam per ring segment, pointed where speech last came from, with a
+  null on the speaker while it plays, and a canceller behind it driven by the reference;
+* measured on their wake bench: the beam caught 79 of 114 prompts against 60 for a single
+  microphone when music was playing.
+
+That last number is the whole answer to "why is stock better from across the room". The
+reason we cannot simply take it: `hw:0,9` yields silence on this port (a 12 s capture came
+back as all zeros) because the AFE route, the filters and the reference channels that path
+needs are part of their work, not a configuration. Switching to it means reproducing that
+routing first.
+
+What this port does instead: capture `hw:0,8`, adaptively pick the loudest of the three live
+microphone channels (they are not in phase, so summing them cancels the voice), apply an AGC
+before the model, and score the word on the device with microWakeWord's `alexa` v2 model.

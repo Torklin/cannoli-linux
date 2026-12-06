@@ -47,7 +47,7 @@ var (
 	vuOn       = env("TAP_VU", "1") != "0"
 	vuGate     = envFloat("TAP_VU_GATE", 60)
 	vuMax      = envFloat("TAP_VU_MAX", 900)
-	windowSecs = envFloat("MIC_WINDOW", 2)
+	windowSecs = envFloat("MIC_WINDOW", 3)
 	debugEvery = int(envFloat("MIC_DEBUG", 0))
 	cutoff     = envFloat("MIC_CUTOFF", 0.75)
 
@@ -83,6 +83,10 @@ var (
 	muted   bool
 	lastHit    time.Time
 	prevRms    = 0.0
+	micCh      = 0
+	micEnergy  = 0.0
+	agcPeak    = 200.0
+	agcGain    = 1.0
 	dbgCounter int
 )
 
@@ -124,12 +128,19 @@ func paint(n int) {
 type stepFrame [36]byte
 
 var (
-	steps      []stepFrame
-	lastStep   = -1
-	startAnims []stepFrame
-	startDurs  []time.Duration
-	introStart time.Time
-	introUntil time.Time
+	steps    []stepFrame
+	lastStep = -1
+	endAnims []stepFrame
+	endDurs  []time.Duration
+
+	// The ring has three states, and only one of them paints at a time - overlaying them
+	// was why the ring looked like several animations at once.
+	//   idle      dark, waiting for the wake word
+	//   listening the whole ring lit, the stock level frames while you speak
+	//   fading    the stock cascade out when the command window closes
+	ringState  = 0
+	windowTill time.Time
+	fadeStart  time.Time
 )
 
 func loadFrame(path string) (stepFrame, bool) {
@@ -185,8 +196,8 @@ func loadGraphics() {
 			steps = append(steps, stepFrame{})
 		}
 	}
-	startAnims, startDurs = loadFrames(firstMatch(entries, "ca-active-start.animation_bin"))
-	logf("loaded %d listening frames", len(steps))
+	endAnims, endDurs = loadFrames(firstMatch(entries, "ca-active-end.animation_bin"))
+	logf("loaded %d listening frames, %d cascade frames", len(steps), len(endAnims))
 }
 
 func firstMatch(entries []os.DirEntry, suffix string) string {
@@ -198,9 +209,7 @@ func firstMatch(entries []os.DirEntry, suffix string) string {
 	return ""
 }
 
-// loadFrames reads a whole animation: the frames and how long each is shown. The stock
-// unit plays ca-active-start as the intro to listening, and only then holds the level
-// frames, which is why jumping straight to the level looked wrong.
+// loadFrames reads a whole animation: the frames and how long each is shown.
 func loadFrames(path string) ([]stepFrame, []time.Duration) {
 	d, err := os.ReadFile(path)
 	if err != nil || len(d) < 16 || string(d[:12]) != "animagictotl" {
@@ -224,24 +233,27 @@ func loadFrames(path string) ([]stepFrame, []time.Duration) {
 	return frames, durs
 }
 
-func paintIntro() bool {
-	if len(startAnims) == 0 || time.Now().Before(introStart) {
+// paintCascade plays the stock cascade-out once the command window closed: the ring does
+// not simply go dark, it wipes out. Returns false once the animation has finished.
+func paintCascade() bool {
+	if len(endAnims) == 0 || len(endDurs) != len(endAnims) {
 		return false
 	}
-	elapsed := time.Since(introStart)
+	elapsed := time.Since(fadeStart)
 	acc := time.Duration(0)
-	for i, d := range startDurs {
+	for i, d := range endDurs {
 		acc += d
 		if elapsed < acc {
-			if lastStep != -2-i {
-				lastStep = -2 - i
-				paintFrame(startAnims[i])
+			if lastStep != -1000-i {
+				lastStep = -1000 - i
+				paintFrame(endAnims[i])
 			}
 			return true
 		}
 	}
 	return false
 }
+
 func paintFrame(f stepFrame) {
 	for i := 0; i < segments; i++ {
 		colour := fmt.Sprintf("%d %d %d", f[i*3], f[i*3+1], f[i*3+2])
@@ -300,9 +312,14 @@ func amixer(value string) {
 
 func onWake() {
 	logf("WAKE")
+	ringState = 1 // listening
+	windowTill = time.Now().Add(time.Duration(windowSecs * float64(time.Second)))
 	openWindow()
-	introStart = time.Now()
-	introUntil = introStart.Add(1200 * time.Millisecond)
+	// the whole ring lights up, the way the stock unit does while it waits for a command
+	if len(steps) > 0 {
+		lastStep = -5
+		paintFrame(steps[len(steps)-1])
+	}
 	exec.Command("/bin/sh", wakeScript).Start()
 }
 
@@ -431,11 +448,28 @@ func main() {
 				break
 			}
 
-			// channel 0 only: the three microphone channels are not in phase with each
-			// other, and summing them cancels the voice instead of cleaning it up
+			// The three microphone channels are not in phase, so summing them cancels the
+			// voice; picking the loudest one adaptively is what helps instead. A channel
+			// has to be clearly louder to take over, so it does not flip mid-word.
 			mono := make([]int16, blockFrame)
+			bestCh, bestE := micCh, 0.0
+			for c := 0; c < 3; c++ {
+				e := 0.0
+				for i := 0; i < blockFrame; i += 4 {
+					off := i*channels*2 + c*2
+					s := float64(int16(uint16(block[off]) | uint16(block[off+1])<<8))
+					e += s * s
+				}
+				if e > bestE {
+					bestE, bestCh = e, c
+				}
+			}
+			if bestE > micEnergy*2 && bestCh != micCh {
+				micCh = bestCh
+			}
+			micEnergy = micEnergy*0.9 + bestE*0.1
 			for i := 0; i < blockFrame; i++ {
-				off := i * channels * 2
+				off := i*channels*2 + micCh*2
 				mono[i] = int16(uint16(block[off]) | uint16(block[off+1])<<8)
 				pending = append(pending, block[off], block[off+1])
 			}
@@ -453,7 +487,24 @@ func main() {
 				}
 				frac := pos - float64(i)
 				s := float64(carry[i])*(1-frac) + float64(carry[i+1])*frac
-				chunk = append(chunk, int16(s))
+				// AGC: the model was trained on normal speech, and at the far end of the
+				// room the signal arrives far quieter than that.
+				agcPeak = math.Max(agcPeak*0.995, math.Abs(s))
+				target := 6000.0 / math.Max(agcPeak, 200)
+				if target < 1 {
+					target = 1
+				}
+				if target > 8 {
+					target = 8
+				}
+				agcGain = agcGain*0.98 + target*0.02
+				v := s * agcGain
+				if v > 32767 {
+					v = 32767
+				} else if v < -32768 {
+					v = -32768
+				}
+				chunk = append(chunk, int16(v))
 				pos += ratio
 				if len(chunk) >= 120 {
 					if det != nil && det.ProcessAudio(chunk) {
@@ -484,12 +535,9 @@ func main() {
 			rms := math.Sqrt(energy / float64(count))
 
 			if vuOn && !muted && !animtoolRunning() {
-				if windowOpen() {
-					if paintIntro() {
-						openWindow()
-						continue
-					}
-					n := 0
+				now := time.Now()
+				switch ringState {
+				case 1: // listening: whole ring lit, level frames while you speak
 					if rms >= vuGate {
 						lv := math.Pow(math.Min(1, (rms-vuGate)/(vuMax-vuGate)), 0.6)
 						if lv > level {
@@ -497,20 +545,30 @@ func main() {
 						} else {
 							level *= 0.82
 						}
+						n := 0
 						if len(steps) > 0 {
 							n = int(math.Round(level * float64(len(steps)-1)))
 						}
+						paintStep(n)
+						windowTill = now.Add(time.Duration(windowSecs * float64(time.Second)))
 						openWindow()
-					} else {
-						level *= 0.82
-						if len(steps) > 0 {
-							n = int(math.Round(level * float64(len(steps)-1)))
+					} else if now.After(windowTill) {
+						ringState = 2 // fading
+						fadeStart = now
+						if !paintCascade() {
+							ringState = 0
+							blackout()
 						}
 					}
-					paintStep(n)
-				} else {
-					level = 0
-					blackout()
+				case 2: // the stock cascade out
+					if !paintCascade() {
+						ringState = 0
+						blackout()
+					}
+				case 0:
+					if painted != 0 {
+						blackout()
+					}
 				}
 			}
 
