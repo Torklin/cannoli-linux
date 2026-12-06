@@ -435,6 +435,40 @@ func paintSolid(r, g, b byte) {
 	lastStep = -8
 	paintFrame(f)
 }
+// Echo cancellation. The reference channel carries exactly what the speaker plays, so an
+// NLMS filter can learn the path from the speaker to the microphone and subtract it. Without
+// this the unit cannot hear its name over its own music, which is the one case it must handle.
+const (
+	refChannel = 4   // UL9 gives the microphones 0..2 and the playback loopback 4 and 5
+	aecTaps    = 256 // 14 ms at 18 kHz: the path inside the box is a couple of milliseconds
+)
+
+var (
+	aecRef = make([]float64, aecTaps)
+	aecW   = make([]float64, aecTaps)
+	aecOn  = env("MIC_AEC", "1") != "0"
+)
+
+func canceller(mic, ref float64) float64 {
+	if !aecOn {
+		return mic
+	}
+	copy(aecRef[1:], aecRef[:aecTaps-1])
+	aecRef[0] = ref
+	y, norm := 0.0, 0.0
+	for i := 0; i < aecTaps; i++ {
+		y += aecW[i] * aecRef[i]
+		norm += aecRef[i] * aecRef[i]
+	}
+	e := mic - y
+	if norm > 1e-3 {
+		g := 0.01 * e / (norm + 1e-3)
+		for i := 0; i < aecTaps; i++ {
+			aecW[i] += g * aecRef[i]
+		}
+	}
+	return e
+}
 func volumeKeys() {
 	f, err := os.Open("/dev/input/event3")
 	if err != nil {
@@ -598,6 +632,7 @@ func main() {
 		// resampler state: the capture rate over the rate the model wants
 		ratio := rateSample / modelRate
 		carry := make([]int16, 0, 16)
+		refCarry := make([]int16, 0, 16)
 		pos := 0.0
 		chunkSize := int(modelRate / 100) // 10 ms at the rate the model is fed
 		chunk := make([]int16, 0, chunkSize)
@@ -612,6 +647,7 @@ func main() {
 			// has to be clearly louder to take over, so it does not flip mid-word.
 			// UL9 hands out S32 samples, left-aligned: the top 16 bits are the sample.
 			mono := make([]int16, blockFrame)
+			refMono := make([]int16, blockFrame)
 			bestCh, bestE := micCh, 0.0
 			for c := 0; c < 3; c++ {
 				e := 0.0
@@ -631,6 +667,7 @@ func main() {
 			for i := 0; i < blockFrame; i++ {
 				off := (i*channels + micCh) * 4
 				mono[i] = sample32(block, off)
+				refMono[i] = sample32(block, (i*channels+refChannel)*4)
 				lo := byte(uint16(mono[i]))
 				pending = append(pending, lo, byte(uint16(mono[i])>>8))
 			}
@@ -639,15 +676,19 @@ func main() {
 				pending = pending[1920:]
 			}
 
-			// resample for the model and feed it in 10 ms pieces
+			// resample for the model and feed it in 10 ms pieces. The reference channel is
+			// resampled in lockstep so the canceller sees the two at the same instant.
 			carry = append(carry, mono...)
+			refCarry = append(refCarry, refMono...)
 			for {
 				i := int(pos)
-				if i+1 >= len(carry) {
+				if i+1 >= len(carry) || i+1 >= len(refCarry) {
 					break
 				}
 				frac := pos - float64(i)
 				s := float64(carry[i])*(1-frac) + float64(carry[i+1])*frac
+				r := float64(refCarry[i])*(1-frac) + float64(refCarry[i+1])*frac
+				s = canceller(s, r)
 				// AGC: the model was trained on normal speech, and at the far end of the
 				// room the signal arrives far quieter than that.
 				agcPeak = math.Max(agcPeak*0.995, math.Abs(s))
@@ -683,6 +724,7 @@ func main() {
 			advance := int(pos)
 			if advance > 0 {
 				carry = append(carry[:0], carry[advance:]...)
+				refCarry = append(refCarry[:0], refCarry[advance:]...)
 				pos -= float64(advance)
 			}
 
