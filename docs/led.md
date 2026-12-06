@@ -683,3 +683,24 @@ to cancel the voice during this port, so it should score worst.
 
 It is not wired into `micd` yet: the point is to know whether the beam earns its cost on this
 array before it becomes a permanent part of the capture loop.
+
+### The measurement says the beam is not needed here
+
+Twelve seconds recorded on UL9 with the word spoken from across the room, scored three ways
+through the model: the single channel, the delay-and-sum beam, and the raw sum.
+
+```
+estimated delays: ch1 vs ch0 = 0, ch2 vs ch0 = -1 samples at 24 kHz
+ch0 alone   best 1.00, 23 hits
+delay+sum   best 1.00, 23 hits
+raw sum     best 1.00, 24 hits
+```
+
+All three are perfect, and the microphones are effectively coincident at this resolution, so
+there is nothing for a beamformer to buy. The "it does not hear me from across the room"
+complaint that motivated this work was the capture opened as S16 while parsed as S32 — the
+model was being handed garbage on the device while the offline test looked fine. With the
+format fixed, a single channel scores the word at 1.00 from the far end of the room.
+
+Keep `tools/beamtest`: it is how that was settled, and it is what would show if a future
+change to the capture made the channels disagree.

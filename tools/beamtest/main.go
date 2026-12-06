@@ -22,6 +22,7 @@ func main() {
 	raw := flag.String("raw", "", "raw S32_LE 6-channel capture")
 	rate := flag.Float64("rate", 96000, "capture rate")
 	maxLag := flag.Int("maxlag", 40, "largest inter-channel delay, at 24 kHz")
+	ch3 := flag.Bool("ch3", false, "the file is three int16 channels at 24 kHz, already decimated")
 	flag.Parse()
 
 	if *model == "" || *raw == "" {
@@ -34,25 +35,42 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	frames := len(b) / (channels * 4)
 	ch := make([][]int16, 3)
-	for c := range ch {
-		ch[c] = make([]int16, frames)
-	}
-	for i := 0; i < frames; i++ {
-		for c := 0; c < 3; c++ {
-			off := (i*channels + c) * 4
-			v := int32(uint32(b[off]) | uint32(b[off+1])<<8 | uint32(b[off+2])<<16 | uint32(b[off+3])<<24)
-			ch[c][i] = int16(v >> 16)
+	var frames int
+	if *ch3 {
+		frames = len(b) / 6
+		for c := range ch {
+			ch[c] = make([]int16, frames)
+		}
+		for i := 0; i < frames; i++ {
+			for c := 0; c < 3; c++ {
+				off := (i*3 + c) * 2
+				ch[c][i] = int16(uint16(b[off]) | uint16(b[off+1])<<8)
+			}
+		}
+	} else {
+		frames = len(b) / (channels * 4)
+		for c := range ch {
+			ch[c] = make([]int16, frames)
+		}
+		for i := 0; i < frames; i++ {
+			for c := 0; c < 3; c++ {
+				off := (i*channels + c) * 4
+				v := int32(uint32(b[off]) | uint32(b[off+1])<<8 | uint32(b[off+2])<<16 | uint32(b[off+3])<<24)
+				ch[c][i] = int16(v >> 16)
+			}
 		}
 	}
 	fmt.Printf("%d frames, %.1fs at %.0f Hz\n", frames, float64(frames) / *rate, *rate)
 
 	// work at 24 kHz: enough for the array's short delays and a quarter of the work
-	const dec = 4
-	low := make([][]int16, 3)
-	for c := range low {
-		low[c] = decimate(ch[c], dec)
+	low := ch
+	if !*ch3 {
+		const dec = 4
+		low = make([][]int16, 3)
+		for c := range ch {
+			low[c] = decimate(ch[c], dec)
+		}
 	}
 
 	d1 := estimateLag(low[0], low[1], *maxLag)
@@ -71,7 +89,10 @@ func main() {
 		beam[i] = clamp(v / 3)
 	}
 
-	rate24 := *rate / dec
+	rate24 := *rate
+	if !*ch3 {
+		rate24 = *rate / 4
+	}
 	for name, src := range map[string][]int16{
 		"ch0 alone":  low[0],
 		"delay+sum":  beam,
