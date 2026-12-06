@@ -726,17 +726,15 @@ func main() {
 				}
 				if hf/energy > 0.25 {
 					lastHit = time.Now()
+					// A knock no longer mutes the speaker by default: the detector fires on
+					// other transients too, and a false one left the unit silent with no
+					// obvious way back. It logs, and does something only if asked to.
 					if tapAction != "" {
 						exec.Command("/bin/sh", "-c", tapAction).Start()
+						logf("tap peak=%.0f -> action", peak)
 					} else {
-						muted = !muted
-						if muted {
-							amixer("0")
-						} else {
-							amixer(spkOn)
-						}
+						logf("tap peak=%.0f (no action bound)", peak)
 					}
-					logf("tap peak=%.0f -> muted %v", peak, muted)
 				}
 			}
 			prevRms = rms
