@@ -704,3 +704,18 @@ format fixed, a single channel scores the word at 1.00 from the far end of the r
 
 Keep `tools/beamtest`: it is how that was settled, and it is what would show if a future
 change to the capture made the channels disagree.
+
+## What the model actually needs
+
+Three numbers have to agree, and each of them was wrong at some point during this port:
+
+* **rate** — the capture runs at 96 kHz; `micd` resamples it to 18 kHz for the model, which is
+  what scored a recording of the word at 0.99 (16 kHz scored 0.87 and never crossed the cutoff);
+* **chunk** — `ProcessAudio` must get 10 ms at that rate, so 180 samples. It was still being fed
+  120, a leftover from a 12 kHz attempt, and that alone kept the device below the cutoff while the
+  offline test looked perfect;
+* **format** — `arecord` must ask for `S32_LE`; the parser keeps the top 16 bits, and opening the
+  capture as S16 while parsing S32 fed the model noise.
+
+With all three right the unit hears the word from the far end of the room, and `beamtest` shows
+that the three microphones are coincident enough that a beam would add nothing.
