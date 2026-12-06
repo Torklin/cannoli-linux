@@ -127,3 +127,14 @@ up` reconnects silently from the state kept on the persistent UBIFS volume at
 The web UI for the speaker runs on the Proxmox server, not on the board: container
 `cartridj-web` (192.168.100.20, port 8080) reaches the board over the tailnet and drives the ring and
 the status page through SSH. The source is `tools/cartridj-web.py`.
+
+## Home Assistant moved (2026-12-06)
+
+HA now answers at **http://192.168.100.29:8123/**; the old `192.168.100.9` is gone. The power
+script on the jump host (`/tmp/plug.sh`) had the old address baked in, so "power off/on" quietly
+did nothing for a while — the unit never re-powered, the preloader never appeared, and slot B
+looked unrecoverable. If a recovery stalls, check that script first.
+
+The listener in `boot_alpine.sh` also misses the preloader window with its fixed sleeps. What
+works reliably: start `select-b.py`, wait two seconds, power off, wait five, power on, then poll
+its log for "uploaded" before `fastboot reboot`.

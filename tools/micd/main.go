@@ -53,7 +53,9 @@ var (
 	debugEvery = int(envFloat("MIC_DEBUG", 0))
 	cutoff     = envFloat("MIC_CUTOFF", 0.75)
 
-	tapPeakMin = int(envFloat("TAP_PEAK", 6000))
+	// The acoustic "tap" gesture is off by default: this port has no stock equivalent, and
+	// the detector fired on other transients, which at one point left the unit silent.
+	tapPeakMin = int(envFloat("TAP_PEAK", 0))
 	tapAction  = env("TAP_ACTION", "")
 	spkNumid   = env("TAP_SPK_NUMID", "74")
 	spkOn      = env("TAP_SPK_ON", "176")
@@ -715,7 +717,7 @@ func main() {
 			}
 
 			// taps: a knock is loud and broadband, speech is harmonic
-			if peak > float64(tapPeakMin) && rms > math.Max(400, prevRms*5) &&
+			if tapPeakMin > 0 && peak > float64(tapPeakMin) && rms > math.Max(400, prevRms*5) &&
 				time.Since(lastHit) > 400*time.Millisecond {
 				hf, prev := 0.0, 0.0
 				for i := 0; i < blockFrame; i += 4 {
