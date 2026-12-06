@@ -392,6 +392,47 @@ func killStaleCapture() {
 // Volume keys. micd is the only process that touches the ring and the inputs, so the keys
 // live here too: the Python daemon that used to own them was a second painter, and two
 // painters on one ring is exactly what made the animations overlap and freeze.
+// The mute switch. The privacy button (event2, key 113) flips a switch the kernel reports
+// on event1 as EV_SW code 14; the stock unit answers with a red ring, and so did the Python
+// daemon this replaced - the bit that got lost when the ring changed hands.
+func muteSwitch() {
+	f, err := os.Open("/dev/input/event1")
+	if err != nil {
+		logf("mute switch: %v", err)
+		return
+	}
+	defer f.Close()
+	var ev [16]byte
+	for {
+		if _, err := io.ReadFull(f, ev[:]); err != nil {
+			break
+		}
+		etype := uint16(ev[8]) | uint16(ev[9])<<8
+		code := uint16(ev[10]) | uint16(ev[11])<<8
+		value := int32(uint32(ev[12]) | uint32(ev[13])<<8 | uint32(ev[14])<<16 | uint32(ev[15])<<24)
+		if etype != 5 || code != 14 {
+			continue
+		}
+		muted = value != 0
+		if muted {
+			paintSolid(255, 0, 0)
+		} else {
+			lastStep = -9
+			blackout()
+		}
+		logf("mute %v", muted)
+	}
+}
+
+// paintSolid fills the ring with one colour, the way the stock unit shows mute.
+func paintSolid(r, g, b byte) {
+	var f stepFrame
+	for i := 0; i < segments; i++ {
+		f[i*3], f[i*3+1], f[i*3+2] = r, g, b
+	}
+	lastStep = -8
+	paintFrame(f)
+}
 func volumeKeys() {
 	f, err := os.Open("/dev/input/event3")
 	if err != nil {
@@ -530,6 +571,7 @@ func main() {
 	}
 
 	go volumeKeys()
+	go muteSwitch()
 
 	logf("listening on %s, model %s at %.0f Hz", dev, modelPath, modelRate)
 	for {
