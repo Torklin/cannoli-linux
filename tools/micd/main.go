@@ -402,16 +402,24 @@ func killStaleCapture() {
 // on event1 as EV_SW code 14; the stock unit answers with a red ring, and so did the Python
 // daemon this replaced - the bit that got lost when the ring changed hands.
 func muteSwitch() {
+	for {
+		if err := readMuteEvents(); err != nil {
+			logf("mute button: %v (reopening)", err)
+			time.Sleep(time.Second)
+		}
+	}
+}
+
+func readMuteEvents() error {
 	f, err := os.Open("/dev/input/event2")
 	if err != nil {
-		logf("mute button: %v", err)
-		return
+		return err
 	}
 	defer f.Close()
 	var ev [16]byte
 	for {
 		if _, err := io.ReadFull(f, ev[:]); err != nil {
-			break
+			return err
 		}
 		etype := uint16(ev[8]) | uint16(ev[9])<<8
 		code := uint16(ev[10]) | uint16(ev[11])<<8
@@ -476,16 +484,27 @@ func canceller(mic, ref float64) float64 {
 	return e
 }
 func volumeKeys() {
+	// The input device can be re-registered underneath us - after an init restart it was,
+	// and the handler then exited for good, leaving the buttons dead with no sign why. So
+	// a read error reopens it instead of ending the goroutine.
+	for {
+		if err := readVolumeEvents(); err != nil {
+			logf("volume keys: %v (reopening)", err)
+			time.Sleep(time.Second)
+		}
+	}
+}
+
+func readVolumeEvents() error {
 	f, err := os.Open("/dev/input/event3")
 	if err != nil {
-		logf("volume keys: %v", err)
-		return
+		return err
 	}
 	defer f.Close()
 	var ev [16]byte
 	for {
 		if _, err := io.ReadFull(f, ev[:]); err != nil {
-			break
+			return err
 		}
 		etype := uint16(ev[8]) | uint16(ev[9])<<8
 		code := uint16(ev[10]) | uint16(ev[11])<<8

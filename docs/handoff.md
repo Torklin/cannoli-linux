@@ -138,3 +138,23 @@ looked unrecoverable. If a recovery stalls, check that script first.
 The listener in `boot_alpine.sh` also misses the preloader window with its fixed sleeps. What
 works reliably: start `select-b.py`, wait two seconds, power off, wait five, power on, then poll
 its log for "uploaded" before `fastboot reboot`.
+
+## The unit now boots our image on either slot (2026-12-06)
+
+`select-b` is not a flag but a payload: it is uploaded through BL2 at power-on and makes the
+loader take slot B **once**, so every plain reboot used to fall back to slot A and FireOS. The
+fix was to stop fighting the loader: `boot_a` and `boot_b` now carry the same Alpine kernel and
+ramdisk, and `system_a` and `system_b` carry the same squashfs.
+
+```
+fastboot flash boot_a   bundle/boot_b.img
+fastboot -S 4M flash system_a rootfs-final.squashfs
+fastboot -S 4M flash system_b rootfs-final.squashfs
+```
+
+Verified with a real power cut, not a warm `fastboot reboot`: the unit came up in Alpine on its
+own. `select-b` is no longer part of the normal flow.
+
+**FireOS is no longer on the device.** The stock images are kept in
+`~/echo/cannoli-os-builder/work/bundle/` (`system_a.img`, `boot_a.img`) and can be flashed back
+the same way if the unit ever needs to return to stock.
