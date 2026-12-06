@@ -599,7 +599,8 @@ func main() {
 		ratio := rateSample / modelRate
 		carry := make([]int16, 0, 16)
 		pos := 0.0
-		chunk := make([]int16, 0, 120)
+		chunkSize := int(modelRate / 100) // 10 ms at the rate the model is fed
+		chunk := make([]int16, 0, chunkSize)
 
 		for {
 			if _, err := io.ReadFull(reader, block); err != nil {
@@ -666,7 +667,7 @@ func main() {
 				}
 				chunk = append(chunk, int16(v))
 				pos += ratio
-				if len(chunk) >= 120 {
+				if len(chunk) >= chunkSize {
 					if det != nil && det.ProcessAudio(chunk) {
 						// The model can keep scoring a sound as the word; without this the ring
 						// is repainted by a wake every few frames and stops following the voice.
