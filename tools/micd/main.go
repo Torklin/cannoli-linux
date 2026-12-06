@@ -1,0 +1,557 @@
+// micd - one capture for the whole device: the wake word, the voice-reactive ring, and taps.
+//
+// The microphone array is exclusive, so everything that listens shares one process. It is Go
+// for a measured reason: the same loop in Python could not keep up with the capture, which
+// then fell behind real time and starved the wake word.
+//
+// The wake word is scored here, with microWakeWord's model through TECHO5's Go port of it -
+// no host in the loop. The capture runs faster than the 48 kHz it is asked for, so what the
+// model gets is resampled; the ratio was found by running a recording of the word through
+// the model at several rates and keeping the one that scored it (12 kHz, 1.00).
+package main
+
+import (
+	"bufio"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	mww "github.com/zserge/microwakeword"
+)
+
+const (
+	rateSample = 48000
+	channels   = 4
+	frameSize  = 2
+	blockBytes = rateSample / 100 * channels * frameSize
+	blockFrame = rateSample / 100
+
+	windowFile = "/tmp/wake-until"
+	ledPath    = "/sys/class/leds/lp5036:ledmod_%d/%s"
+	segments   = 12
+)
+
+var (
+	dev        = env("MIC_DEV", "hw:0,8")
+	modelPath  = env("MIC_MODEL", "/usr/share/mww/alexa.tflite")
+	modelRate  = envFloat("MIC_MODEL_RATE", 12000)
+	wakeScript = env("MIC_WAKE", "/usr/local/bin/wake.sh")
+	vuOn       = env("TAP_VU", "1") != "0"
+	vuGate     = envFloat("TAP_VU_GATE", 60)
+	vuMax      = envFloat("TAP_VU_MAX", 900)
+	windowSecs = envFloat("MIC_WINDOW", 2)
+	debugEvery = int(envFloat("MIC_DEBUG", 0))
+	cutoff     = envFloat("MIC_CUTOFF", 0.75)
+
+	tapPeakMin = int(envFloat("TAP_PEAK", 6000))
+	tapAction  = env("TAP_ACTION", "")
+	spkNumid   = env("TAP_SPK_NUMID", "74")
+	spkOn      = env("TAP_SPK_ON", "176")
+)
+
+func env(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func envFloat(k string, def float64) float64 {
+	if v := os.Getenv(k); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			return f
+		}
+	}
+	return def
+}
+
+func logf(format string, a ...interface{}) {
+	fmt.Printf("micd: "+format+"\n", a...)
+}
+
+var (
+	level   float64
+	painted = -1
+	muted   bool
+	lastHit    time.Time
+	prevRms    = 0.0
+	dbgCounter int
+)
+
+func windowOpen() bool {
+	b, err := os.ReadFile(windowFile)
+	if err != nil {
+		return false
+	}
+	until, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
+	if err != nil {
+		return false
+	}
+	return float64(time.Now().UnixNano())/1e9 < until
+}
+
+func openWindow() {
+	until := float64(time.Now().UnixNano())/1e9 + windowSecs
+	os.WriteFile(windowFile, []byte(strconv.FormatFloat(until, 'f', 6, 64)), 0o644)
+}
+
+func paint(n int) {
+	if n == painted {
+		return
+	}
+	painted = n
+	for i := 0; i < segments; i++ {
+		colour, bright := "0 0 0", "0"
+		if i < n {
+			colour, bright = "0 140 255", "255"
+		}
+		os.WriteFile(fmt.Sprintf(ledPath, i, "color"), []byte(colour), 0o644)
+		os.WriteFile(fmt.Sprintf(ledPath, i, "brightness"), []byte(bright), 0o644)
+	}
+}
+
+// stepFrames holds the stock "listening" frames: ca-active-start_step-0..20 are the ring
+// the stock unit shows while it listens, one frame per voice level. Painting them is what
+// makes the ring look like stock while it answers you.
+type stepFrame [36]byte
+
+var (
+	steps      []stepFrame
+	lastStep   = -1
+	startAnims []stepFrame
+	startDurs  []time.Duration
+	introStart time.Time
+	introUntil time.Time
+)
+
+func loadFrame(path string) (stepFrame, bool) {
+	var out stepFrame
+	d, err := os.ReadFile(path)
+	if err != nil || len(d) < 16 || string(d[:12]) != "animagictotl" {
+		return out, false
+	}
+	for i := 16; i+4 <= len(d); {
+		tag := string(d[i : i+4])
+		i += 4
+		if tag != "fram" || i+40 > len(d) {
+			break
+		}
+		copy(out[:], d[i+4:i+40])
+		return out, true
+	}
+	return out, false
+}
+
+func loadGraphics() {
+	entries, err := os.ReadDir("/usr/share/led-resources")
+	if err != nil {
+		return
+	}
+	byStep := map[int]stepFrame{}
+	for _, e := range entries {
+		name := e.Name()
+		if strings.Contains(name, "ca-active-start_step-") {
+			var n int
+			if _, err := fmt.Sscanf(name[strings.Index(name, "step-")+5:], "%d", &n); err == nil {
+				if f, ok := loadFrame("/usr/share/led-resources/" + name); ok {
+					byStep[n] = f
+				}
+			}
+		}
+	}
+	if len(byStep) == 0 {
+		return
+	}
+	max := 0
+	for n := range byStep {
+		if n > max {
+			max = n
+		}
+	}
+	for n := 0; n <= max; n++ {
+		if f, ok := byStep[n]; ok {
+			steps = append(steps, f)
+		} else if len(steps) > 0 {
+			steps = append(steps, steps[len(steps)-1])
+		} else {
+			steps = append(steps, stepFrame{})
+		}
+	}
+	startAnims, startDurs = loadFrames(firstMatch(entries, "ca-active-start.animation_bin"))
+	logf("loaded %d listening frames", len(steps))
+}
+
+func firstMatch(entries []os.DirEntry, suffix string) string {
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), suffix) {
+			return "/usr/share/led-resources/" + e.Name()
+		}
+	}
+	return ""
+}
+
+// loadFrames reads a whole animation: the frames and how long each is shown. The stock
+// unit plays ca-active-start as the intro to listening, and only then holds the level
+// frames, which is why jumping straight to the level looked wrong.
+func loadFrames(path string) ([]stepFrame, []time.Duration) {
+	d, err := os.ReadFile(path)
+	if err != nil || len(d) < 16 || string(d[:12]) != "animagictotl" {
+		return nil, nil
+	}
+	var frames []stepFrame
+	var durs []time.Duration
+	for i := 16; i+4 <= len(d); {
+		tag := string(d[i : i+4])
+		i += 4
+		if tag != "fram" || i+40 > len(d) {
+			break
+		}
+		dur := binary.BigEndian.Uint32(d[i : i+4])
+		var f stepFrame
+		copy(f[:], d[i+4:i+40])
+		frames = append(frames, f)
+		durs = append(durs, time.Duration(dur)*time.Millisecond)
+		i += 40
+	}
+	return frames, durs
+}
+
+func paintIntro() bool {
+	if len(startAnims) == 0 || time.Now().Before(introStart) {
+		return false
+	}
+	elapsed := time.Since(introStart)
+	acc := time.Duration(0)
+	for i, d := range startDurs {
+		acc += d
+		if elapsed < acc {
+			if lastStep != -2-i {
+				lastStep = -2 - i
+				paintFrame(startAnims[i])
+			}
+			return true
+		}
+	}
+	return false
+}
+func paintFrame(f stepFrame) {
+	for i := 0; i < segments; i++ {
+		colour := fmt.Sprintf("%d %d %d", f[i*3], f[i*3+1], f[i*3+2])
+		os.WriteFile(fmt.Sprintf(ledPath, i, "color"), []byte(colour), 0o644)
+		os.WriteFile(fmt.Sprintf(ledPath, i, "brightness"), []byte("255"), 0o644)
+	}
+}
+
+func paintStep(n int) {
+	if len(steps) == 0 {
+		return
+	}
+	if n < 0 {
+		n = 0
+	}
+	if n >= len(steps) {
+		n = len(steps) - 1
+	}
+	if n == lastStep {
+		return
+	}
+	lastStep = n
+	paintFrame(steps[n])
+}
+
+func blackout() {
+	if lastStep == -1 {
+		return
+	}
+	lastStep = -1
+	paintFrame(stepFrame{})
+}
+func animtoolRunning() bool {
+	ents, err := os.ReadDir("/proc")
+	if err != nil {
+		return false
+	}
+	for _, e := range ents {
+		if _, err := strconv.Atoi(e.Name()); err != nil {
+			continue
+		}
+		b, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
+		if err != nil {
+			continue
+		}
+		if strings.Contains(strings.ReplaceAll(string(b), "\x00", " "), "/animtool ") {
+			return true
+		}
+	}
+	return false
+}
+
+func amixer(value string) {
+	exec.Command("amixer", "-c", "0", "cset", "numid="+spkNumid, value).Run()
+}
+
+func onWake() {
+	logf("WAKE")
+	openWindow()
+	introStart = time.Now()
+	introUntil = introStart.Add(1200 * time.Millisecond)
+	exec.Command("/bin/sh", wakeScript).Start()
+}
+
+// stream keeps a second copy of the audio going to a host that wants to score it elsewhere.
+func stream(conn net.Conn, pcm []byte) {
+	if conn == nil {
+		return
+	}
+	conn.SetWriteDeadline(time.Now().Add(time.Second))
+	if _, err := conn.Write(pcm); err != nil {
+		logf("stream write: %v", err)
+	}
+}
+
+// oneInstance keeps a second copy from fighting this one for the microphone, and
+// killStaleCapture clears a capture left behind by a copy that died: either way the
+// device is busy and the daemon ends up in a retry loop that never captures anything.
+func oneInstance() bool {
+	f, err := os.OpenFile("/tmp/micd.lock", os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return true
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return false
+	}
+	return true
+}
+
+func killStaleCapture() {
+	ents, err := os.ReadDir("/proc")
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		if _, err := strconv.Atoi(e.Name()); err != nil {
+			continue
+		}
+		b, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
+		if err != nil {
+			continue
+		}
+		cmd := strings.ReplaceAll(string(b), "\x00", " ")
+		if strings.Contains(cmd, "arecord") && strings.Contains(cmd, "hw:0,8") {
+			if pid, err := strconv.Atoi(e.Name()); err == nil {
+				syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	}
+}
+func main() {
+	if !oneInstance() {
+		logf("another micd is running, exiting")
+		return
+	}
+	killStaleCapture()
+
+	det, err := mww.NewDetector(mww.Config{
+		ModelPath:         modelPath,
+		ProbabilityCutoff: cutoff,
+		SlidingWindowSize: 5,
+		FeaturesStepMs:    10,
+	})
+	if err != nil {
+		logf("model %s: %v (wake word disabled)", modelPath, err)
+	}
+
+	loadGraphics()
+
+	wwHost := env("MIC_WW_HOST", "")
+	var conn net.Conn
+	if wwHost != "" {
+		go func() {
+			port := env("MIC_WW_PORT", "9999")
+			for {
+				c, err := net.DialTimeout("tcp", net.JoinHostPort(wwHost, port), 5*time.Second)
+				if err != nil {
+					time.Sleep(5 * time.Second)
+					continue
+				}
+				conn = c
+				logf("mirror stream to %s:%s", wwHost, port)
+				buf := make([]byte, 64)
+				for {
+					n, err := c.Read(buf)
+					if err != nil {
+						conn = nil
+						break
+					}
+					if strings.Contains(string(buf[:n]), "WAKE") {
+						onWake()
+					}
+				}
+				time.Sleep(5 * time.Second)
+			}
+		}()
+	}
+
+	logf("listening on %s, model %s at %.0f Hz", dev, modelPath, modelRate)
+	for {
+		cmd := exec.Command("arecord", "-D", dev, "-f", "S16_LE",
+			"-c", strconv.Itoa(channels), "-r", strconv.Itoa(rateSample), "-t", "raw")
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			logf("arecord: %v", err)
+			time.Sleep(2 * time.Second)
+			continue
+		}
+		if err := cmd.Start(); err != nil {
+			logf("arecord start: %v", err)
+			time.Sleep(2 * time.Second)
+			continue
+		}
+
+		reader := bufio.NewReaderSize(stdout, blockBytes)
+		block := make([]byte, blockBytes)
+		pending := make([]byte, 0, 1920)
+
+		// resampler state: the capture rate over the rate the model wants
+		ratio := rateSample / modelRate
+		carry := make([]int16, 0, 16)
+		pos := 0.0
+		chunk := make([]int16, 0, 120)
+
+		for {
+			if _, err := io.ReadFull(reader, block); err != nil {
+				break
+			}
+
+			// channel 0 only: the three microphone channels are not in phase with each
+			// other, and summing them cancels the voice instead of cleaning it up
+			mono := make([]int16, blockFrame)
+			for i := 0; i < blockFrame; i++ {
+				off := i * channels * 2
+				mono[i] = int16(uint16(block[off]) | uint16(block[off+1])<<8)
+				pending = append(pending, block[off], block[off+1])
+			}
+			for len(pending) >= 1920 {
+				stream(conn, pending[:1920])
+				pending = pending[1920:]
+			}
+
+			// resample for the model and feed it in 10 ms pieces
+			carry = append(carry, mono...)
+			for {
+				i := int(pos)
+				if i+1 >= len(carry) {
+					break
+				}
+				frac := pos - float64(i)
+				s := float64(carry[i])*(1-frac) + float64(carry[i+1])*frac
+				chunk = append(chunk, int16(s))
+				pos += ratio
+				if len(chunk) >= 120 {
+					if det != nil && det.ProcessAudio(chunk) {
+						onWake()
+					}
+					chunk = chunk[:0]
+				}
+			}
+			advance := int(pos)
+			if advance > 0 {
+				carry = append(carry[:0], carry[advance:]...)
+				pos -= float64(advance)
+			}
+
+			// level, on every fourth sample
+			peak, energy, count := 0.0, 0.0, 0
+			for i := 0; i < blockFrame; i += 4 {
+				s := float64(mono[i])
+				if s < 0 {
+					s = -s
+				}
+				if s > peak {
+					peak = s
+				}
+				energy += s * s
+				count++
+			}
+			rms := math.Sqrt(energy / float64(count))
+
+			if vuOn && !muted && !animtoolRunning() {
+				if windowOpen() {
+					if paintIntro() {
+						openWindow()
+						continue
+					}
+					n := 0
+					if rms >= vuGate {
+						lv := math.Pow(math.Min(1, (rms-vuGate)/(vuMax-vuGate)), 0.6)
+						if lv > level {
+							level = lv
+						} else {
+							level *= 0.82
+						}
+						if len(steps) > 0 {
+							n = int(math.Round(level * float64(len(steps)-1)))
+						}
+						openWindow()
+					} else {
+						level *= 0.82
+						if len(steps) > 0 {
+							n = int(math.Round(level * float64(len(steps)-1)))
+						}
+					}
+					paintStep(n)
+				} else {
+					level = 0
+					blackout()
+				}
+			}
+
+			// taps: a knock is loud and broadband, speech is harmonic
+			if peak > float64(tapPeakMin) && rms > math.Max(400, prevRms*5) &&
+				time.Since(lastHit) > 400*time.Millisecond {
+				hf, prev := 0.0, 0.0
+				for i := 0; i < blockFrame; i += 4 {
+					s := float64(mono[i])
+					d := s - prev
+					hf += d * d
+					prev = s
+				}
+				if hf/energy > 0.25 {
+					lastHit = time.Now()
+					if tapAction != "" {
+						exec.Command("/bin/sh", "-c", tapAction).Start()
+					} else {
+						muted = !muted
+						if muted {
+							amixer("0")
+						} else {
+							amixer(spkOn)
+						}
+					}
+					logf("tap peak=%.0f -> muted %v", peak, muted)
+				}
+			}
+			prevRms = rms
+			if debugEvery > 0 {
+				dbgCounter++
+				if dbgCounter >= debugEvery {
+					dbgCounter = 0
+					if det != nil {
+						logf("level rms=%.0f avg=%.2f", rms, det.SlidingAverage())
+					}
+				}
+			}
+		}
+		cmd.Wait()
+		logf("capture ended, retrying")
+		time.Sleep(2 * time.Second)
+	}
+}
