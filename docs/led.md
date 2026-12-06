@@ -719,3 +719,16 @@ Three numbers have to agree, and each of them was wrong at some point during thi
 
 With all three right the unit hears the word from the far end of the room, and `beamtest` shows
 that the three microphones are coincident enough that a beam would add nothing.
+
+## The listening turn, end to end
+
+What happens now, in order, when the word is spoken over music:
+
+1. `micd` scores the cancelled microphone stream; the model fires;
+2. the stock intro plus a set of level frames paint the ring, and the chime plays;
+3. **the music drops to a quarter of its level** and comes back when the turn ends;
+4. speech keeps the window open and drives the level frames; three seconds of silence, or
+   twelve seconds in total, end it;
+5. the ring cascades out with `ca-active-end` and the music returns.
+
+Mute (the privacy button) overrides all of it with a solid red ring until it is pressed again.
