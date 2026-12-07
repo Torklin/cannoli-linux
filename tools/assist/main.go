@@ -134,8 +134,17 @@ func main() {
 	conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 	for {
 		var m wsMsg
-		if err := conn.ReadJSON(&m); err != nil {
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			log.Printf("read: %v", err)
 			break
+		}
+		if os.Getenv("ASSIST_DEBUG") != "" {
+			log.Printf("recv: %s", string(raw))
+		}
+		if err := json.Unmarshal(raw, &m); err != nil {
+			log.Printf("unmarshal: %v", err)
+			continue
 		}
 		if m.Type == "event" && m.Event != nil {
 			switch m.Event.Type {

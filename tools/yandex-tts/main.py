@@ -14,7 +14,7 @@ import time
 
 import aiohttp
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
-from wyoming.info import Describe, Info, TtsVoice
+from wyoming.info import Attribution, Describe, Info, TtsProgram, TtsVoice
 from wyoming.server import AsyncServer, AsyncEventHandler
 from wyoming.tts import Synthesize
 
@@ -100,18 +100,23 @@ class Handler(AsyncEventHandler):
         if Describe.is_type(event.type):
             info = Info(
                 tts=[
-                    {
-                        "name": "yandex",
-                        "description": "Yandex SpeechKit",
-                        "voices": [
-                            {
-                                "name": VOICE,
-                                "description": "Alice",
-                                "languages": ["ru_RU"],
-                                "attribution": {"name": "Yandex", "url": "https://yandex.ru"},
-                            }
+                    TtsProgram(
+                        name="yandex",
+                        description="Yandex SpeechKit",
+                        attribution=Attribution(name="Yandex", url="https://yandex.ru"),
+                        installed=True,
+                        version=None,
+                        voices=[
+                            TtsVoice(
+                                name=VOICE,
+                                description="Alice",
+                                attribution=Attribution(name="Yandex", url="https://yandex.ru"),
+                                installed=True,
+                                version=None,
+                                languages=["ru_RU"],
+                            )
                         ],
-                    }
+                    )
                 ]
             )
             await self.write_event(info.event())
