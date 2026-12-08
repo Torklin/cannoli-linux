@@ -566,9 +566,10 @@ func startAssist() {
 	assistCmd, assistIn = cmd, pw
 	// our own wake chime is a clean tone right at the start of the stream; the recogniser
 	// transcribes it as words, which is why the transcript was nonsense
-	satMuteUntil = time.Now().Add(600 * time.Millisecond)
+	satMuteUntil = time.Now().Add(1200 * time.Millisecond)
 	logf("assist: pid %d", cmd.Process.Pid)
 	satCarry, satPos = satCarry[:0], 0
+	satPeak = 300 // start fresh: the chime must not decide the gain for this turn
 	satStreaming = false
 	vadSpeech, vadSpeakMs, vadSilenceMS, vadElapsedMs = false, 0, 0, 0
 	logf("assist: started, preroll %.1fs", float64(satPreBytes)/2/satRate)
