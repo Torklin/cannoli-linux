@@ -539,6 +539,7 @@ var (
 	lastThinkSec  int
 	refDebug      bool
 	satMuteUntil  time.Time
+	satPeak       float64
 )
 
 func startAssist() {
@@ -605,6 +606,7 @@ func feedAssist(mono []int16) {
 	if time.Now().Before(satMuteUntil) {
 		return // the chime is playing: nothing here is the user
 	}
+	applyGain(buf)
 	if !satStreaming {
 		for _, p := range satPre {
 			assistIn.Write(p)
@@ -664,6 +666,40 @@ func resample16(mono []int16) []byte {
 		binary.LittleEndian.PutUint16(buf[i*2:], uint16(v))
 	}
 	return buf
+}
+
+// applyGain lifts the microphone level to something a recogniser can work with. The array
+// delivers speech around -35 dBFS, and at that level Whisper stops hearing words and starts
+// inventing them; the target is a comfortable 10 000 of 32767 with a slow envelope so the gain
+// does not pump between syllables.
+func applyGain(buf []byte) {
+	peak := 0.0
+	for i := 0; i+1 < len(buf); i += 2 {
+		v := math.Abs(float64(int16(binary.LittleEndian.Uint16(buf[i:]))))
+		if v > peak {
+			peak = v
+		}
+	}
+	satPeak = math.Max(satPeak*0.8, peak)
+	if satPeak < 300 {
+		satPeak = 300
+	}
+	gain := 10000.0 / satPeak
+	if gain < 1 {
+		gain = 1
+	}
+	if gain > 20 {
+		gain = 20
+	}
+	for i := 0; i+1 < len(buf); i += 2 {
+		v := float64(int16(binary.LittleEndian.Uint16(buf[i:]))) * gain
+		if v > 32767 {
+			v = 32767
+		} else if v < -32768 {
+			v = -32768
+		}
+		binary.LittleEndian.PutUint16(buf[i:], uint16(int16(v)))
+	}
 }
 
 // vadStep is the endpointer: it decides when the utterance has started, ended or never started.
