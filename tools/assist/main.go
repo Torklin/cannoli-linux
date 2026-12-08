@@ -47,6 +47,7 @@ type wsMsg struct {
 					} `json:"response"`
 				} `json:"intent_output"`
 			} `json:"intent_output"`
+			STTOutput map[string]any `json:"stt_output"`
 			TTSOutput struct {
 				URL string `json:"url"`
 			} `json:"tts_output"`
@@ -171,6 +172,10 @@ func main() {
 					case handlerCh <- *m.Event.Data.RunnerData.STTHandlerID:
 					default:
 					}
+				}
+			case "stt-end":
+				if text, ok := m.Event.Data.STTOutput["text"].(string); ok {
+					log.Printf("heard: %q", text)
 				}
 			case "intent-end":
 				speech = m.Event.Data.IntentOutput.Response.Speech.Plain.Speech

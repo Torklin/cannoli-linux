@@ -536,6 +536,8 @@ var (
 	paintHold     time.Time
 	refLevel      float64
 	refQuietSince time.Time
+	lastThinkSec  int
+	refDebug      bool
 )
 
 func startAssist() {
@@ -993,6 +995,11 @@ func main() {
 
 			// the reference channel is what we are playing, so its level is the voice the ring
 			// should follow while the unit speaks
+			if !refDebug && len(block) >= (0*channels+refChannel+1)*4 {
+				refDebug = true
+				r0 := int32(uint32(block[refChannel*4]) | uint32(block[refChannel*4+1])<<8 | uint32(block[refChannel*4+2])<<16 | uint32(block[refChannel*4+3])<<24)
+				logf("ref sample0=%d blocklen=%d channels=%d micCh=%d", r0, len(block), channels, micCh)
+			}
 			refLevel = 0
 			refCount := 0
 			for i := 0; i < blockFrame; i += 4 {
@@ -1059,8 +1066,7 @@ func main() {
 						paintStep(n)
 						windowTill = now.Add(time.Duration(windowSecs * float64(time.Second)))
 						openWindow()
-					} else if now.After(windowTill) {
-						stopAssist()
+					} else if now.After(windowTill) && assistIn == nil {
 						ringState = 2 // fading
 						fadeStart = now
 						if ducked {
@@ -1076,7 +1082,7 @@ func main() {
 					if animStart.IsZero() {
 						animStart = now
 					}
-					if now.Sub(animStart) > 15*time.Second {
+					if now.Sub(animStart) > 30*time.Second {
 						// no answer arrived: do not sit in thinking forever
 						logf("thinking timed out")
 						animStart = time.Time{}
@@ -1085,6 +1091,10 @@ func main() {
 						break
 					}
 					paintAnim(thinkFrames, thinkDurs, now.Sub(animStart))
+					if int(now.Sub(animStart).Seconds()) != lastThinkSec {
+						lastThinkSec = int(now.Sub(animStart).Seconds())
+						logf("thinking: ref=%.0f gate=%.0f", refLevel, vuGate*2)
+					}
 					if refLevel > vuGate*2 {
 						animStart = time.Time{}
 						ringState = 4
