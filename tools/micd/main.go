@@ -636,27 +636,25 @@ func paintAnim(frames []stepFrame, durs []time.Duration, elapsed time.Duration) 
 }
 
 func resample16(mono []int16) []byte {
-	const ratio = 96000.0 / satRate
+	// Decimate 96 kHz to 16 kHz with a box filter first. Straight interpolation folds
+	// everything above 8 kHz back into the speech band, and that aliasing is exactly what
+	// turned whole sentences into gibberish for the recogniser.
+	const ratio = 96000 / satRate
 	satCarry = append(satCarry, mono...)
-	out := make([]int16, 0, 32)
-	for {
-		i := int(satPos)
-		if i+1 >= len(satCarry) {
-			break
+	n := len(satCarry) / ratio
+	out := make([]int16, n)
+	for k := 0; k < n; k++ {
+		sum := 0
+		for j := 0; j < ratio; j++ {
+			sum += int(satCarry[k*ratio+j])
 		}
-		frac := satPos - float64(i)
-		v := float64(satCarry[i])*(1-frac) + float64(satCarry[i+1])*frac
-		out = append(out, int16(v))
-		satPos += ratio
+		out[k] = int16(sum / ratio)
 	}
-	advance := int(satPos)
-	if advance > 0 {
-		satCarry = append(satCarry[:0], satCarry[advance:]...)
-		satPos -= float64(advance)
-	}
+	consumed := n * ratio
+	satCarry = append(satCarry[:0], satCarry[consumed:]...)
 	buf := make([]byte, len(out)*2)
-	for i, s := range out {
-		binary.LittleEndian.PutUint16(buf[i*2:], uint16(s))
+	for i, v := range out {
+		binary.LittleEndian.PutUint16(buf[i*2:], uint16(v))
 	}
 	return buf
 }

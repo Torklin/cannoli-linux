@@ -197,6 +197,12 @@ func main() {
 
 func readStdin() []byte {
 	b, _ := io.ReadAll(os.Stdin)
+	// keep what the daemon actually sent: without it, a hallucinated transcript from Whisper
+	// looks exactly like a misheard question
+	if f, err := os.Create("/tmp/utter.raw"); err == nil {
+		f.Write(b)
+		f.Close()
+	}
 	return b
 }
 
