@@ -609,6 +609,11 @@ func feedAssist(mono []int16) {
 	if time.Now().Before(satMuteUntil) {
 		return // the chime is playing: nothing here is the user
 	}
+	// the end pointer must judge the raw signal: gain normalises silence up to speech level,
+	// and then nothing looks like speech any more
+	raw := make([]byte, len(buf))
+	copy(raw, buf)
+	vadStep(raw)
 	applyGain(buf)
 	if !satStreaming {
 		for _, p := range satPre {
@@ -617,7 +622,6 @@ func feedAssist(mono []int16) {
 		satStreaming = true
 	}
 	assistIn.Write(buf)
-	vadStep(buf)
 }
 
 // paintAnim draws a timed animation: the stock thinking and talking clips are sequences, not
