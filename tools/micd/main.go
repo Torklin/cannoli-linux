@@ -538,6 +538,7 @@ var (
 	refQuietSince time.Time
 	lastThinkSec  int
 	refDebug      bool
+	satMuteUntil  time.Time
 )
 
 func startAssist() {
@@ -562,6 +563,9 @@ func startAssist() {
 		return
 	}
 	assistCmd, assistIn = cmd, pw
+	// our own wake chime is a clean tone right at the start of the stream; the recogniser
+	// transcribes it as words, which is why the transcript was nonsense
+	satMuteUntil = time.Now().Add(600 * time.Millisecond)
 	logf("assist: pid %d", cmd.Process.Pid)
 	satCarry, satPos = satCarry[:0], 0
 	satStreaming = false
@@ -597,6 +601,9 @@ func feedAssist(mono []int16) {
 	if assistIn == nil {
 		pushPreroll(buf)
 		return
+	}
+	if time.Now().Before(satMuteUntil) {
+		return // the chime is playing: nothing here is the user
 	}
 	if !satStreaming {
 		for _, p := range satPre {
