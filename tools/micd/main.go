@@ -521,6 +521,7 @@ var (
 	satPre        [][]byte
 	satPreBytes   int
 	satStreaming  bool
+	vadLogSec     int
 	vadFloor      = -60.0
 	vadSamples    int
 	vadSpeech     bool
@@ -566,6 +567,7 @@ func startAssist() {
 	assistCmd, assistIn = cmd, pw
 	// our own wake chime is a clean tone right at the start of the stream; the recogniser
 	// transcribes it as words, which is why the transcript was nonsense
+	vadLogSec = 0
 	satMuteUntil = time.Now().Add(300 * time.Millisecond) // chime is 220 ms + 80 ms of slack
 	logf("assist: pid %d", cmd.Process.Pid)
 	satCarry, satPos = satCarry[:0], 0
@@ -732,6 +734,10 @@ func vadStep(buf []byte) {
 	speech := db > vadMinDBFS && db > vadFloor+vadThresholdDB
 
 	vadElapsedMs += ms
+	if vadElapsedMs/1000 != vadLogSec {
+		vadLogSec = vadElapsedMs / 1000
+		logf("vad: t=%dms db=%.0f floor=%.0f speech=%v", vadElapsedMs, db, vadFloor, speech)
+	}
 	if !vadSpeech {
 		if speech {
 			vadSpeakMs += ms
@@ -956,6 +962,7 @@ func main() {
 			// has to be clearly louder to take over, so it does not flip mid-word.
 			// UL9 hands out S32 samples, left-aligned: the top 16 bits are the sample.
 			mono := make([]int16, blockFrame)
+			satMono := make([]int16, blockFrame)
 			refMono := make([]int16, blockFrame)
 			bestCh, bestE := micCh, 0.0
 			for c := 0; c < 3; c++ {
@@ -977,6 +984,10 @@ func main() {
 				off := (i*channels + micCh) * 4
 				mono[i] = sample32(block, off)
 				refMono[i] = sample32(block, (i*channels+refChannel)*4)
+				m0 := int32(sample32(block, (i*channels+0)*4))
+				m1 := int32(sample32(block, (i*channels+1)*4))
+				m2 := int32(sample32(block, (i*channels+2)*4))
+				satMono[i] = int16((m0 + m1 + m2) / 3)
 				lo := byte(uint16(mono[i]))
 				pending = append(pending, lo, byte(uint16(mono[i])>>8))
 			}
@@ -1037,7 +1048,7 @@ func main() {
 				pos -= float64(advance)
 			}
 
-			feedAssist(mono)
+			feedAssist(satMono)
 
 			// the reference channel is what we are playing, so its level is the voice the ring
 			// should follow while the unit speaks
