@@ -508,7 +508,7 @@ func canceller(mic, ref float64) float64 {
 // kept and sent too, because people start talking before the detector has finished deciding.
 const (
 	satRate        = 16000
-	satPrerollMs   = 2000
+	satPrerollMs   = 600
 	vadThresholdDB = 8.0
 	vadMinDBFS     = -70.0
 	vadStartMs     = 100
@@ -542,6 +542,10 @@ var (
 
 func startAssist() {
 	if assistIn != nil || os.Getenv("HA_TOKEN") == "" {
+		return
+	}
+	if assistCmd != nil {
+		// the previous answer is still playing: one turn at a time
 		return
 	}
 	cmd := exec.Command("/usr/local/bin/assist")
