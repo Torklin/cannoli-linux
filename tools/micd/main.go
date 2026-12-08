@@ -513,7 +513,7 @@ const (
 	vadMinDBFS     = -70.0
 	vadStartMs     = 100
 	vadSilenceMs   = 1500
-	vadNoSpeechMs  = 6000
+	vadNoSpeechMs  = 8000
 	vadMaxMs       = 20000
 )
 
@@ -627,6 +627,10 @@ func feedAssist(mono []int16) {
 			assistIn.Write(q)
 		}
 		satStreaming = true
+		// the buffered seconds are the wake word and whatever came before it; the countdown for
+		// the user's command must start fresh from live audio, or the pause while the chime
+		// plays is mistaken for the end of the sentence
+		vadSpeech, vadSpeakMs, vadSilenceMS, vadElapsedMs = false, 0, 0, 0
 	}
 	assistIn.Write(buf)
 }
@@ -853,6 +857,15 @@ func writeLevel(n int) {
 	os.WriteFile("/tmp/ring.level", []byte(strconv.Itoa(n)), 0o644)
 }
 
+// softvolExists reports whether the control the volume path needs is present yet.
+func softvolExists() bool {
+	out, err := exec.Command("amixer", "-c", "0", "controls").Output()
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(out), "name='Softvol'")
+}
+
 // setSoftvol turns the ALSA softvol control, resolved by name because ALSA renumbers
 // controls across boots.
 func setSoftvol(level int) {
@@ -936,6 +949,23 @@ func main() {
 	go muteSwitch()
 
 	logf("listening on %s, model %s at %.0f Hz", dev, modelPath, modelRate)
+
+	// The softvol control does not exist until the PCM has been opened once, and it comes
+	// back at a whisper after every boot. Opening it with a fifth of a second of silence
+	// creates the control, and only then can the saved level be applied.
+	go func() {
+		for i := 0; i < 20; i++ {
+			exec.Command("/bin/sh", "-c",
+				"dd if=/dev/zero bs=19200 count=1 2>/dev/null | aplay -q -D speaker -t raw -f S16_LE -r 48000 -c 2").Run()
+			if softvolExists() {
+				setSoftvol(readLevel())
+				logf("volume set to %d/30", readLevel())
+				return
+			}
+			time.Sleep(time.Second)
+		}
+		logf("softvol never appeared")
+	}()
 	for {
 		cmd := exec.Command("arecord", "-D", dev, "-f", "S32_LE",
 			"-c", strconv.Itoa(channels), "-r", strconv.Itoa(rateSample), "-t", "raw")
