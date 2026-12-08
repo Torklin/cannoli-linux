@@ -59,6 +59,7 @@ type wsMsg struct {
 }
 
 func main() {
+	log.Printf("assist: start, token=%v pipeline=%q", os.Getenv("HA_TOKEN") != "", os.Getenv("HA_PIPELINE"))
 	haURL := env("HA_URL", "http://192.168.100.29:8123")
 	token := env("HA_TOKEN", "")
 	pipeline := env("HA_PIPELINE", "")
@@ -67,7 +68,20 @@ func main() {
 	}
 	wsURL := strings.Replace(haURL, "http://", "ws://", 1) + "/api/websocket"
 
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	// The unit wakes on the boot noise long before the network is up, so a single attempt
+	// loses the turn. Retry for a few seconds instead of giving up on the first error.
+	var conn *websocket.Conn
+	var err error
+	for attempt := 0; attempt < 12; attempt++ {
+		conn, _, err = websocket.DefaultDialer.Dial(wsURL, nil)
+		if err == nil {
+			break
+		}
+		if attempt == 0 {
+			log.Printf("connect: %v (retrying)", err)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 	if err != nil {
 		log.Fatalf("connect: %v", err)
 	}
@@ -197,6 +211,7 @@ func play(base, token, url string) {
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(resp.Body)
+	log.Printf("tts: %d bytes", len(data))
 	dec, err := mp3.NewDecoder(bytes.NewReader(data))
 	if err != nil {
 		log.Printf("decode: %v", err)
@@ -207,8 +222,11 @@ func play(base, token, url string) {
 		log.Printf("pcm: %v", err)
 		return
 	}
+	log.Printf("play: %d bytes at %d Hz", len(pcm), dec.SampleRate())
 	cmd := exec.Command("aplay", "-q", "-D", "speaker", "-f", "S16_LE",
 		"-r", fmt.Sprint(dec.SampleRate()), "-c", "2", "-t", "raw")
 	cmd.Stdin = bytes.NewReader(pcm)
-	cmd.Run()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		log.Printf("aplay: %v %s", err, strings.TrimSpace(string(out)))
+	}
 }

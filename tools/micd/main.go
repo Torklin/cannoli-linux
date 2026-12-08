@@ -543,6 +543,9 @@ func startAssist() {
 		return
 	}
 	cmd := exec.Command("/usr/local/bin/assist")
+	if f, err := os.OpenFile("/tmp/assist.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+		cmd.Stdout, cmd.Stderr = f, f
+	}
 	pw, err := cmd.StdinPipe()
 	if err != nil {
 		logf("assist: %v", err)
@@ -553,6 +556,7 @@ func startAssist() {
 		return
 	}
 	assistCmd, assistIn = cmd, pw
+	logf("assist: pid %d", cmd.Process.Pid)
 	satCarry, satPos = satCarry[:0], 0
 	satStreaming = false
 	vadSpeech, vadSpeakMs, vadSilenceMS, vadElapsedMs = false, 0, 0, 0
@@ -1071,6 +1075,14 @@ func main() {
 				case 3: // thinking: the answer is on its way
 					if animStart.IsZero() {
 						animStart = now
+					}
+					if now.Sub(animStart) > 15*time.Second {
+						// no answer arrived: do not sit in thinking forever
+						logf("thinking timed out")
+						animStart = time.Time{}
+						ringState = 2
+						fadeStart = now
+						break
 					}
 					paintAnim(thinkFrames, thinkDurs, now.Sub(animStart))
 					if refLevel > vuGate*2 {
