@@ -108,16 +108,19 @@ func main() {
 		log.Fatalf("run send: %v", err)
 	}
 
-	var handlerID *int
+	handlerCh := make(chan int, 1)
 	var speech, ttsURL string
 	audio := readStdin()
 
-	// pump the microphone into the pipeline once the runner tells us the handler id
+	// pump the microphone into the pipeline once the runner tells us the handler id. The id
+	// arrives on a channel rather than a shared variable: polling one was invisible to the
+	// goroutine on the unit's ARM build, so the audio never went out and the run hung.
 	go func() {
-		for handlerID == nil {
-			time.Sleep(20 * time.Millisecond)
+		id, ok := <-handlerCh
+		if !ok {
+			return
 		}
-		frame := []byte{byte(*handlerID)}
+		frame := []byte{byte(id)}
 		for i := 0; i < len(audio); i += 3200 {
 			end := i + 3200
 			if end > len(audio) {
@@ -149,7 +152,12 @@ func main() {
 		if m.Type == "event" && m.Event != nil {
 			switch m.Event.Type {
 			case "run-start":
-				handlerID = m.Event.Data.RunnerData.STTHandlerID
+				if m.Event.Data.RunnerData.STTHandlerID != nil {
+					select {
+					case handlerCh <- *m.Event.Data.RunnerData.STTHandlerID:
+					default:
+					}
+				}
 			case "intent-end":
 				speech = m.Event.Data.IntentOutput.Response.Speech.Plain.Speech
 			case "tts-end":

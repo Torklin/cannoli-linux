@@ -93,6 +93,10 @@ var (
 	muted   bool
 	lastHit    time.Time
 	ducked     bool
+	assistCmd  *exec.Cmd
+	assistIn   io.WriteCloser
+	satCarry   []int16
+	satPos     float64
 	lastWake   time.Time
 	prevRms    = 0.0
 	micCh      = 0
@@ -210,7 +214,17 @@ func loadGraphics() {
 		}
 	}
 	endAnims, endDurs = loadFrames(firstMatch(entries, "ca-active-end.animation_bin"))
-	logf("loaded %d listening frames, %d cascade frames", len(steps), len(endAnims))
+	for n := 1; n <= 30; n++ {
+		name := fmt.Sprintf("volume_step-%02d.animation_bin", n)
+		if f := firstMatch(entries, name); f != "" {
+			if fr, _ := loadFrames(f); len(fr) > 0 {
+				volStep[n] = fr[0]
+			}
+		}
+	}
+	thinkFrames, thinkDurs = loadFrames(firstMatch(entries, "active-thinking.animation_bin"))
+	talkFrames, talkDurs = loadFrames(firstMatch(entries, "active-talking.animation_bin"))
+	logf("loaded %d listening frames, %d cascade frames, %d volume steps, %d thinking, %d talking", len(steps), len(endAnims), len(volStep), len(thinkFrames), len(talkFrames))
 }
 
 func firstMatch(entries []os.DirEntry, suffix string) string {
@@ -341,6 +355,7 @@ func onWake() {
 	}
 	windowTill = time.Now().Add(time.Duration(windowSecs * float64(time.Second)))
 	openWindow()
+	startAssist()
 	// the whole ring lights up, the way the stock unit does while it waits for a command
 	if len(steps) > 0 {
 		lastStep = -5
@@ -483,6 +498,219 @@ func canceller(mic, ref float64) float64 {
 	}
 	return e
 }
+// The satellite. micd only hands over the utterance; what happens to it - speech recognition,
+// the model, the voice - is Home Assistant's business.
+//
+// The timings follow OpenCapsule (yawaflua/OpenCapsule, internal/vad/endpointer.go), which was
+// tuned on a speaker like this one: speech is 12 dB over the rolling noise floor and louder than
+// -50 dBFS, an utterance starts after 100 ms of it, ends after 900 ms of silence, is abandoned
+// after 6 s of nothing and is cut at 20 s. The last couple of seconds before the wake word are
+// kept and sent too, because people start talking before the detector has finished deciding.
+const (
+	satRate        = 16000
+	satPrerollMs   = 2000
+	vadThresholdDB = 8.0
+	vadMinDBFS     = -70.0
+	vadStartMs     = 100
+	vadSilenceMs   = 900
+	vadNoSpeechMs  = 6000
+	vadMaxMs       = 20000
+)
+
+var (
+	satPre        [][]byte
+	satPreBytes   int
+	satStreaming  bool
+	vadFloor      = -60.0
+	vadSamples    int
+	vadSpeech     bool
+	vadSpeakMs    int
+	vadSilenceMS  int
+	vadElapsedMs  int
+	volStep       = map[int]stepFrame{}
+	thinkFrames   []stepFrame
+	thinkDurs     []time.Duration
+	talkFrames    []stepFrame
+	talkDurs      []time.Duration
+	animStart     time.Time
+	paintHold     time.Time
+	refLevel      float64
+	refQuietSince time.Time
+)
+
+func startAssist() {
+	if assistIn != nil || os.Getenv("HA_TOKEN") == "" {
+		return
+	}
+	cmd := exec.Command("/usr/local/bin/assist")
+	pw, err := cmd.StdinPipe()
+	if err != nil {
+		logf("assist: %v", err)
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		logf("assist: %v", err)
+		return
+	}
+	assistCmd, assistIn = cmd, pw
+	satCarry, satPos = satCarry[:0], 0
+	satStreaming = false
+	vadSpeech, vadSpeakMs, vadSilenceMS, vadElapsedMs = false, 0, 0, 0
+	logf("assist: started, preroll %.1fs", float64(satPreBytes)/2/satRate)
+}
+
+func stopAssist() {
+	if assistIn == nil {
+		return
+	}
+	assistIn.Close()
+	assistIn, assistCmd = nil, nil
+	satStreaming = false
+	satPre, satPreBytes = nil, 0
+	logf("assist: utterance closed")
+}
+
+func pushPreroll(buf []byte) {
+	satPre = append(satPre, buf)
+	satPreBytes += len(buf)
+	limit := satRate * 2 * satPrerollMs / 1000
+	for satPreBytes > limit && len(satPre) > 1 {
+		satPreBytes -= len(satPre[0])
+		satPre = satPre[1:]
+	}
+}
+
+// feedAssist resamples to the 16 kHz the pipeline expects, keeps a preroll while idle and
+// endpoints the utterance with the timings above.
+func feedAssist(mono []int16) {
+	buf := resample16(mono)
+	if assistIn == nil {
+		pushPreroll(buf)
+		return
+	}
+	if !satStreaming {
+		for _, p := range satPre {
+			assistIn.Write(p)
+		}
+		satStreaming = true
+	}
+	assistIn.Write(buf)
+	vadStep(buf)
+}
+
+// paintAnim draws a timed animation: the stock thinking and talking clips are sequences, not
+// level meters, so they advance on their own clock.
+func paintAnim(frames []stepFrame, durs []time.Duration, elapsed time.Duration) {
+	if len(frames) == 0 {
+		return
+	}
+	total := time.Duration(0)
+	for _, d := range durs {
+		total += d
+	}
+	if total <= 0 {
+		total = time.Duration(len(frames)) * 96 * time.Millisecond
+	}
+	pos := elapsed % total
+	acc := time.Duration(0)
+	idx := 0
+	for i, d := range durs {
+		acc += d
+		if pos < acc {
+			idx = i
+			break
+		}
+	}
+	lastStep = -200 - idx
+	paintFrame(frames[idx])
+}
+
+func resample16(mono []int16) []byte {
+	const ratio = 96000.0 / satRate
+	satCarry = append(satCarry, mono...)
+	out := make([]int16, 0, 32)
+	for {
+		i := int(satPos)
+		if i+1 >= len(satCarry) {
+			break
+		}
+		frac := satPos - float64(i)
+		v := float64(satCarry[i])*(1-frac) + float64(satCarry[i+1])*frac
+		out = append(out, int16(v))
+		satPos += ratio
+	}
+	advance := int(satPos)
+	if advance > 0 {
+		satCarry = append(satCarry[:0], satCarry[advance:]...)
+		satPos -= float64(advance)
+	}
+	buf := make([]byte, len(out)*2)
+	for i, s := range out {
+		binary.LittleEndian.PutUint16(buf[i*2:], uint16(s))
+	}
+	return buf
+}
+
+// vadStep is the endpointer: it decides when the utterance has started, ended or never started.
+func vadStep(buf []byte) {
+	n := len(buf) / 2
+	if n == 0 {
+		return
+	}
+	ms := n * 1000 / satRate
+	sum := 0.0
+	for i := 0; i < n; i++ {
+		s := float64(int16(binary.LittleEndian.Uint16(buf[i*2:])))
+		sum += s * s
+	}
+	rms := math.Sqrt(sum / float64(n))
+	db := -100.0
+	if rms > 0 {
+		db = 20 * math.Log10(rms/32768.0)
+	}
+	if db < -100 {
+		db = -100
+	}
+	if vadSamples < 25 {
+		vadSamples++
+		vadFloor += (db - vadFloor) / float64(vadSamples)
+	} else if db <= vadFloor+vadThresholdDB {
+		vadFloor += (db - vadFloor) * 0.02
+	}
+	speech := db > vadMinDBFS && db > vadFloor+vadThresholdDB
+
+	vadElapsedMs += ms
+	if !vadSpeech {
+		if speech {
+			vadSpeakMs += ms
+		} else {
+			vadSpeakMs = 0
+		}
+		if vadSpeakMs >= vadStartMs {
+			vadSpeech = true
+			vadElapsedMs = vadSpeakMs
+			logf("assist: speech started (%.0f dBFS, floor %.0f)", db, vadFloor)
+			return
+		}
+		if vadElapsedMs >= vadNoSpeechMs {
+			logf("assist: no speech in %dms, giving up", vadElapsedMs)
+			stopAssist()
+			ringState = 2
+		}
+		return
+	}
+	if speech {
+		vadSilenceMS = 0
+	} else {
+		vadSilenceMS += ms
+	}
+	if vadSilenceMS >= vadSilenceMs || vadElapsedMs >= vadMaxMs {
+		logf("assist: utterance ended (silence %dms, total %dms)", vadSilenceMS, vadElapsedMs)
+		stopAssist()
+		animStart = time.Time{}
+		ringState = 3 // thinking: the stock animation until the answer arrives
+	}
+}
 func volumeKeys() {
 	// The input device can be re-registered underneath us - after an init restart it was,
 	// and the handler then exited for good, leaving the buttons dead with no sign why. So
@@ -532,7 +760,11 @@ func volumeStep(delta int) {
 	writeLevel(lvl)
 	setSoftvol(lvl)
 	playBeep()
-	exec.Command("/usr/local/bin/ringplay", fmt.Sprintf("volume_step-%02d", lvl), "--once").Start()
+	if f, ok := volStep[lvl]; ok {
+		lastStep = -100
+		paintFrame(f)
+		paintHold = time.Now().Add(1200 * time.Millisecond)
+	}
 	logf("volume %d/30", lvl)
 }
 
@@ -753,6 +985,21 @@ func main() {
 				pos -= float64(advance)
 			}
 
+			feedAssist(mono)
+
+			// the reference channel is what we are playing, so its level is the voice the ring
+			// should follow while the unit speaks
+			refLevel = 0
+			refCount := 0
+			for i := 0; i < blockFrame; i += 4 {
+				v := float64(refMono[i])
+				refLevel += v * v
+				refCount++
+			}
+			if refCount > 0 {
+				refLevel = math.Sqrt(refLevel / float64(refCount))
+			}
+
 			// level, on every fourth sample
 			peak, energy, count := 0.0, 0.0, 0
 			for i := 0; i < blockFrame; i += 4 {
@@ -782,7 +1029,7 @@ func main() {
 				hfRatio = hfEnergy / energy
 			}
 
-			if vuOn && !muted && !animtoolRunning() {
+			if vuOn && !muted && !animtoolRunning() && time.Now().After(paintHold) {
 				now := time.Now()
 				switch ringState {
 				case 1: // listening: whole ring lit, level frames while you speak
@@ -809,6 +1056,7 @@ func main() {
 						windowTill = now.Add(time.Duration(windowSecs * float64(time.Second)))
 						openWindow()
 					} else if now.After(windowTill) {
+						stopAssist()
 						ringState = 2 // fading
 						fadeStart = now
 						if ducked {
@@ -819,6 +1067,38 @@ func main() {
 							ringState = 0
 							blackout()
 						}
+					}
+				case 3: // thinking: the answer is on its way
+					if animStart.IsZero() {
+						animStart = now
+					}
+					paintAnim(thinkFrames, thinkDurs, now.Sub(animStart))
+					if refLevel > vuGate*2 {
+						animStart = time.Time{}
+						ringState = 4
+						refQuietSince = time.Time{}
+						logf("speaking")
+					}
+				case 4: // speaking: the stock talking animation, driven by our own voice
+					if animStart.IsZero() {
+						animStart = now
+					}
+					paintAnim(talkFrames, talkDurs, now.Sub(animStart))
+					if refLevel <= vuGate {
+						if refQuietSince.IsZero() {
+							refQuietSince = now
+						} else if now.Sub(refQuietSince) > time.Second {
+							// the answer finished: open the window that waits for a follow-up
+							refQuietSince = time.Time{}
+							animStart = time.Time{}
+							ringState = 1
+							listenStart = now
+							windowTill = now.Add(6 * time.Second)
+							openWindow()
+							logf("follow-up window")
+						}
+					} else {
+						refQuietSince = time.Time{}
 					}
 				case 2: // the stock cascade out
 					if !paintCascade() {

@@ -732,3 +732,22 @@ What happens now, in order, when the word is spoken over music:
 5. the ring cascades out with `ca-active-end` and the music returns.
 
 Mute (the privacy button) overrides all of it with a solid red ring until it is pressed again.
+
+## What the stock ring actually does
+
+The device's own configuration (`system/etc/uxconfig.json` inside the stock image) maps every
+event to an animation, and two of them are **overlays** rather than whole-ring clips:
+
+| Event | Animation | Frames | Note |
+|---|---|---|---|
+| `listening` | `ca-active-start` | 14 | cyan, opaque: the base ring |
+| `thinking` | `active-thinking` | 6 | `transparent: true` - drawn over the base |
+| `talking` | `active-talking` | 50 | `transparent: true` - drawn over the base |
+| `speech-end` | `ca-active-end` | 15 | blue, the cascade out |
+| `ntt-on` | `ntt-listening` | - | group 25, the notification ring |
+
+That `transparent: true` is why the ring looks like several animations at once: the stock unit
+layers thinking and talking on top of the listening clip, on separate groups. Our port paints one
+thing at a time, so the same look means replaying those clips in sequence, not summing them.
+
+The stock thinking clip is indigo (0,48,240), not violet, and talking is teal (0,252,179).
