@@ -1,4 +1,4 @@
-﻿# The voice stack
+# The voice stack
 
 The unit hears a word and the ring answers, but the voice itself lives on the server. This is
 how that half is put together, and what bit us while building it.
@@ -8,7 +8,7 @@ how that half is put together, and what bit us while building it.
 | Piece | Where | Port |
 |---|---|---|
 | STT - faster-whisper, model `small`, language ru | container 106 `speech2text` (192.168.100.30) | 10300 |
-| TTS - Wyoming bridge | container 106 | 10200 (piper) / 10201 (yandex) |
+| TTS - Wyoming bridge | container 106 | 10200 (piper) / 10202 (silero) |
 | LLM - DeepSeek | Home Assistant (container 109) via a custom integration | - |
 | Home Assistant + Assist pipeline "Голос" | container 109 (192.168.100.29) | 8123 |
 
@@ -51,14 +51,25 @@ wake_word_entity=null wake_word_id=null
 отлично, спасибо, а у тебя как?" and an mp3 at `/api/tts_proxy/...`, so conversation and
 synthesis both work end to end.
 
-## The Alice voice (Yandex SpeechKit)
+## The voice: Silero, local
 
-`tools/yandex-tts/main.py` is a Wyoming TTS server that calls SpeechKit, so HA keeps seeing a
-normal TTS engine and only `tts_engine` changes. It takes either an API key or the service
-account key (`authorized_key.json`), minting an IAM token from it for twelve hours.
+`tools/silero-tts/main.py` is a Wyoming TTS server over Silero's `v3_1_ru` model, which lives in
+the torch hub cache on the container that runs it (106). It is started once, loads the model
+before the first request, and runs the vocoder per request in a thread so the server keeps
+answering.
 
-SpeechKit answers with 48 kHz 16-bit mono PCM; a four-second phrase is about 396 KB, which is
-fine over the LAN but worth remembering when streaming to a satellite.
+Voices: `baya`, `aidar`, `kseniya`, `xenia`, `eugene`; the pipeline uses `baya`. Output is 48 kHz
+16-bit mono.
+
+A Wyoming bridge means HA keeps seeing a normal TTS engine, so the pipeline only changes
+`tts_engine` - here, to `tts.silero`.
+
+Silero was chosen over a cloud engine (a Yandex SpeechKit bridge was built and worked, voice
+`alena`) because it needs no key, no account and no network: the house keeps working when the
+internet does not.
+
+Engines run as separate systemd units in 106, one port each: `wyoming-stt` 10300,
+`wyoming-tts` (piper) 10200, `wyoming-silero` 10202.
 
 ## The satellite
 
