@@ -512,7 +512,7 @@ const (
 	vadThresholdDB = 8.0
 	vadMinDBFS     = -70.0
 	vadStartMs     = 100
-	vadSilenceMs   = 900
+	vadSilenceMs   = 1500
 	vadNoSpeechMs  = 6000
 	vadMaxMs       = 20000
 )
@@ -616,8 +616,15 @@ func feedAssist(mono []int16) {
 	vadStep(raw)
 	applyGain(buf)
 	if !satStreaming {
+		// The command often arrives before the detector has finished deciding, so these
+		// buffered seconds are the utterance itself. They have to go through the end pointer
+		// and through the gain exactly like live audio, or the turn looks empty.
 		for _, p := range satPre {
-			assistIn.Write(p)
+			q := make([]byte, len(p))
+			copy(q, p)
+			vadStep(q)
+			applyGain(q)
+			assistIn.Write(q)
 		}
 		satStreaming = true
 	}
