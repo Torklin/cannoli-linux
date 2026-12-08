@@ -351,7 +351,7 @@ func onWake() {
 	// the stock unit ducks what is playing while it listens, so it can hear the command
 	if !ducked {
 		ducked = true
-		setSoftvol(readLevel() / 4)
+		setVolume(readLevel() / 4)
 	}
 	windowTill = time.Now().Add(time.Duration(windowSecs * float64(time.Second)))
 	openWindow()
@@ -831,7 +831,7 @@ func volumeStep(delta int) {
 		lvl = 30
 	}
 	writeLevel(lvl)
-	setSoftvol(lvl)
+	setVolume(lvl)
 	playBeep()
 	if f, ok := volStep[lvl]; ok {
 		lastStep = -100
@@ -857,36 +857,22 @@ func writeLevel(n int) {
 	os.WriteFile("/tmp/ring.level", []byte(strconv.Itoa(n)), 0o644)
 }
 
-// softvolExists reports whether the control the volume path needs is present yet.
-func softvolExists() bool {
-	out, err := exec.Command("amixer", "-c", "0", "controls").Output()
-	if err != nil {
-		return false
+// setVolume drives the codec's Speaker Volume control. The softvol plugin that used to sit
+// here created its control on every PCM open and started from almost nothing, so playback was
+// inaudible after a reboot no matter what had been set earlier.
+func setVolume(level int) {
+	// Speaker Volume is a dB scale: 201 is 0 dB and every step is half a decibel, so a linear
+	// map from the thirty steps lands at minus fifty decibels in the middle. The curve puts
+	// the middle near minus seventeen and the top at zero.
+	if level < 0 {
+		level = 0
 	}
-	return strings.Contains(string(out), "name='Softvol'")
-}
-
-// setSoftvol turns the ALSA softvol control, resolved by name because ALSA renumbers
-// controls across boots.
-func setSoftvol(level int) {
-	out, err := exec.Command("amixer", "-c", "0", "controls").Output()
-	if err != nil {
-		return
+	if level > 30 {
+		level = 30
 	}
-	numid := ""
-	for _, line := range strings.Split(string(out), "\n") {
-		if strings.Contains(line, "name='Softvol'") {
-			if i := strings.Index(line, "numid="); i >= 0 {
-				numid = strings.TrimSuffix(strings.Fields(line[i+6:])[0], ",")
-			}
-			break
-		}
-	}
-	if numid == "" {
-		return
-	}
-	raw := level * 99 / 30
-	exec.Command("amixer", "-c", "0", "cset", "numid="+numid, strconv.Itoa(raw)).Run()
+	off := 30 - level
+	raw := 201 - off*off*15/100
+	exec.Command("amixer", "-c", "0", "cset", "numid=74", strconv.Itoa(raw)).Run()
 }
 
 // playBeep is the sound the stock unit makes while it changes volume: the same tone at the
@@ -953,19 +939,8 @@ func main() {
 	// The softvol control does not exist until the PCM has been opened once, and it comes
 	// back at a whisper after every boot. Opening it with a fifth of a second of silence
 	// creates the control, and only then can the saved level be applied.
-	go func() {
-		for i := 0; i < 20; i++ {
-			exec.Command("/bin/sh", "-c",
-				"dd if=/dev/zero bs=19200 count=1 2>/dev/null | aplay -q -D speaker -t raw -f S16_LE -r 48000 -c 2").Run()
-			if softvolExists() {
-				setSoftvol(readLevel())
-				logf("volume set to %d/30", readLevel())
-				return
-			}
-			time.Sleep(time.Second)
-		}
-		logf("softvol never appeared")
-	}()
+	setVolume(readLevel())
+	logf("volume set to %d/30", readLevel())
 	for {
 		cmd := exec.Command("arecord", "-D", dev, "-f", "S32_LE",
 			"-c", strconv.Itoa(channels), "-r", strconv.Itoa(rateSample), "-t", "raw")
@@ -1169,7 +1144,7 @@ func main() {
 						fadeStart = now
 						if ducked {
 							ducked = false
-							setSoftvol(readLevel())
+							setVolume(readLevel())
 						}
 						if !paintCascade() {
 							ringState = 0
