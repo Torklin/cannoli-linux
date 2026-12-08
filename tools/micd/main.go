@@ -508,7 +508,7 @@ func canceller(mic, ref float64) float64 {
 // kept and sent too, because people start talking before the detector has finished deciding.
 const (
 	satRate        = 16000
-	satPrerollMs   = 600
+	satPrerollMs   = 2000
 	vadThresholdDB = 8.0
 	vadMinDBFS     = -70.0
 	vadStartMs     = 100
@@ -566,7 +566,7 @@ func startAssist() {
 	assistCmd, assistIn = cmd, pw
 	// our own wake chime is a clean tone right at the start of the stream; the recogniser
 	// transcribes it as words, which is why the transcript was nonsense
-	satMuteUntil = time.Now().Add(1200 * time.Millisecond)
+	satMuteUntil = time.Now().Add(300 * time.Millisecond) // chime is 220 ms + 80 ms of slack
 	logf("assist: pid %d", cmd.Process.Pid)
 	satCarry, satPos = satCarry[:0], 0
 	satPeak = 300 // start fresh: the chime must not decide the gain for this turn
