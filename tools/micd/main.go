@@ -614,7 +614,6 @@ func feedAssist(mono []int16) {
 	raw := make([]byte, len(buf))
 	copy(raw, buf)
 	finished := vadStep(raw)
-	applyGain(buf)
 	if !satStreaming {
 		// The command often arrives before the detector has finished deciding, so these
 		// buffered seconds are the utterance itself. They have to go through the end pointer
@@ -623,7 +622,6 @@ func feedAssist(mono []int16) {
 			q := make([]byte, len(p))
 			copy(q, p)
 			vadStep(q)
-			applyGain(q)
 			assistIn.Write(q)
 		}
 		satStreaming = true
