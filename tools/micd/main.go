@@ -613,7 +613,7 @@ func feedAssist(mono []int16) {
 	// and then nothing looks like speech any more
 	raw := make([]byte, len(buf))
 	copy(raw, buf)
-	vadStep(raw)
+	finished := vadStep(raw)
 	applyGain(buf)
 	if !satStreaming {
 		// The command often arrives before the detector has finished deciding, so these
@@ -632,7 +632,12 @@ func feedAssist(mono []int16) {
 		// plays is mistaken for the end of the sentence
 		vadSpeech, vadSpeakMs, vadSilenceMS, vadElapsedMs = false, 0, 0, 0
 	}
-	assistIn.Write(buf)
+	if assistIn != nil {
+		assistIn.Write(buf)
+	}
+	if finished {
+		stopAssist()
+	}
 }
 
 // paintAnim draws a timed animation: the stock thinking and talking clips are sequences, not
@@ -721,10 +726,10 @@ func applyGain(buf []byte) {
 }
 
 // vadStep is the endpointer: it decides when the utterance has started, ended or never started.
-func vadStep(buf []byte) {
+func vadStep(buf []byte) bool {
 	n := len(buf) / 2
 	if n == 0 {
-		return
+		return false
 	}
 	ms := n * 1000 / satRate
 	sum := 0.0
@@ -763,14 +768,14 @@ func vadStep(buf []byte) {
 			vadSpeech = true
 			vadElapsedMs = vadSpeakMs
 			logf("assist: speech started (%.0f dBFS, floor %.0f)", db, vadFloor)
-			return
+			return false
 		}
 		if vadElapsedMs >= vadNoSpeechMs {
 			logf("assist: no speech in %dms, giving up", vadElapsedMs)
-			stopAssist()
 			ringState = 2
+			return true
 		}
-		return
+		return false
 	}
 	if speech {
 		vadSilenceMS = 0
@@ -779,10 +784,11 @@ func vadStep(buf []byte) {
 	}
 	if vadSilenceMS >= vadSilenceMs || vadElapsedMs >= vadMaxMs {
 		logf("assist: utterance ended (silence %dms, total %dms)", vadSilenceMS, vadElapsedMs)
-		stopAssist()
 		animStart = time.Time{}
 		ringState = 3 // thinking: the stock animation until the answer arrives
+		return true
 	}
+	return false
 }
 func volumeKeys() {
 	// The input device can be re-registered underneath us - after an init restart it was,
