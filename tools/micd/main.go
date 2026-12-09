@@ -350,11 +350,15 @@ func onWake() {
 	}
 	listenStart = time.Now()
 	ringState = 1 // listening
-	// the stock unit ducks what is playing while it listens, so it can hear the command
-	if !ducked {
-		ducked = true
-		setVolume(readLevel() / 4)
-	}
+	// the stock unit ducks what is playing while it listens, but only after its chime, which
+	// otherwise plays at a quarter volume and sounds like the unit is fading away
+	go func() {
+		time.Sleep(350 * time.Millisecond)
+		if !ducked {
+			ducked = true
+			setVolume(readLevel() / 4)
+		}
+	}()
 	windowTill = time.Now().Add(time.Duration(windowSecs * float64(time.Second)))
 	openWindow()
 	startAssist()
@@ -756,6 +760,11 @@ func vadStep(buf []byte) bool {
 	}
 	if vadSilenceMS >= vadSilenceMs || vadElapsedMs >= vadMaxMs {
 		logf("assist: utterance ended (silence %dms, total %dms)", vadSilenceMS, vadElapsedMs)
+		if ducked {
+			ducked = false
+			setVolume(readLevel())
+			logf("volume restored to %d/30", readLevel())
+		}
 		animStart = time.Time{}
 		ringState = 3 // thinking: the stock animation until the answer arrives
 		return true
