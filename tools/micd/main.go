@@ -28,9 +28,9 @@ import (
 )
 
 const (
-	rateSample = 96000
+	rateSample = 16000
 	channels   = 6
-	frameSize  = 4 // S32_LE: the converter's samples are left-aligned in 32 bits
+	frameSize  = 2 // S16_LE: the AFE converts to this rate itself, as TECHO5 does
 	blockBytes = rateSample / 100 * channels * frameSize
 	blockFrame = rateSample / 100
 
@@ -64,8 +64,10 @@ var (
 // sample32 reads one S32_LE sample and keeps its top half: the converter's samples are
 // left-aligned, so the model wants exactly these 16 bits.
 func sample32(b []byte, off int) int16 {
-	v := int32(uint32(b[off]) | uint32(b[off+1])<<8 | uint32(b[off+2])<<16 | uint32(b[off+3])<<24)
-	return int16(v >> 16)
+	if off+1 >= len(b) {
+		return 0
+	}
+	return int16(uint16(b[off]) | uint16(b[off+1])<<8)
 }
 func env(k, def string) string {
 	if v := os.Getenv(k); v != "" {
@@ -666,24 +668,9 @@ func paintAnim(frames []stepFrame, durs []time.Duration, elapsed time.Duration) 
 }
 
 func resample16(mono []int16) []byte {
-	// Decimate 96 kHz to 16 kHz with a box filter first. Straight interpolation folds
-	// everything above 8 kHz back into the speech band, and that aliasing is exactly what
-	// turned whole sentences into gibberish for the recogniser.
-	const ratio = 96000 / satRate
-	satCarry = append(satCarry, mono...)
-	n := len(satCarry) / ratio
-	out := make([]int16, n)
-	for k := 0; k < n; k++ {
-		sum := 0
-		for j := 0; j < ratio; j++ {
-			sum += int(satCarry[k*ratio+j])
-		}
-		out[k] = int16(sum / ratio)
-	}
-	consumed := n * ratio
-	satCarry = append(satCarry[:0], satCarry[consumed:]...)
-	buf := make([]byte, len(out)*2)
-	for i, v := range out {
+	// the capture runs at 16 kHz already, so this only packs the samples for the wire
+	buf := make([]byte, len(mono)*2)
+	for i, v := range mono {
 		binary.LittleEndian.PutUint16(buf[i*2:], uint16(v))
 	}
 	return buf
@@ -946,7 +933,7 @@ func main() {
 	setVolume(readLevel())
 	logf("volume set to %d/30", readLevel())
 	for {
-		cmd := exec.Command("arecord", "-D", dev, "-f", "S32_LE",
+		cmd := exec.Command("arecord", "-D", dev, "-f", "S16_LE",
 			"-c", strconv.Itoa(channels), "-r", strconv.Itoa(rateSample), "-t", "raw")
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
@@ -1001,12 +988,12 @@ func main() {
 			}
 			micEnergy = micEnergy*0.9 + bestE*0.1
 			for i := 0; i < blockFrame; i++ {
-				off := (i*channels + micCh) * 4
+				off := (i*channels + micCh) * 2
 				mono[i] = sample32(block, off)
-				refMono[i] = sample32(block, (i*channels+refChannel)*4)
-				m0 := int32(sample32(block, (i*channels+0)*4))
-				m1 := int32(sample32(block, (i*channels+1)*4))
-				m2 := int32(sample32(block, (i*channels+2)*4))
+				refMono[i] = sample32(block, (i*channels+refChannel)*2)
+				m0 := int32(sample32(block, (i*channels+0)*2))
+				m1 := int32(sample32(block, (i*channels+1)*2))
+				m2 := int32(sample32(block, (i*channels+2)*2))
 				satMono[i] = int16((m0 + m1 + m2) / 3)
 				lo := byte(uint16(mono[i]))
 				pending = append(pending, lo, byte(uint16(mono[i])>>8))
@@ -1068,7 +1055,7 @@ func main() {
 				pos -= float64(advance)
 			}
 
-			feedAssist(satMono)
+			feedAssist(mono)
 
 			// the reference channel is what we are playing, so its level is the voice the ring
 			// should follow while the unit speaks
