@@ -77,3 +77,33 @@ Engines run as separate systemd units in 106, one port each: `wyoming-stt` 10300
 answer, decodes the mp3 with `go-mp3` (so the image needs no mp3 player) and plays it through
 `aplay -D speaker`. Not built yet - the first attempt hung on `go get` for the websocket and mp3
 modules.
+
+## Распознавание: GigaAM вместо локального Whisper
+
+faster-whisper `small` в int8 на тихом микрофоне Echo Dot придумывает слова: «выключи весь
+свет» превращается в «вет», «Алекса, обзор». GigaAM (Sber) на том же аудио даёт точный текст,
+поэтому пайплайн «Голос» использует `stt.gigaam`.
+
+```
+Echo Dot --wyoming 16 кГц--> HA pipeline --wyoming--> wyoming-gigaam (CT 106, :10301)
+                                                        |
+                                                        v
+                                        GigaAM gateway (192.168.100.32:9000)
+                                        POST /v1/audio/transcriptions
+```
+
+Мост — `tools/gigaam-stt/main.py`: собирает присланное Wyoming-аудио в WAV, отправляет
+multipart-запрос на OpenAI-совместимый эндпоинт шлюза и возвращает `transcript`.
+
+Установка (CT 106):
+
+```sh
+cp tools/gigaam-stt/main.py /opt/wyoming-gigaam.py
+# /etc/systemd/system/wyoming-gigaam.service: ExecStart=/usr/bin/python3 /opt/wyoming-gigaam.py
+systemctl enable --now wyoming-gigaam
+```
+
+В HA интеграция Wyoming добавляется вручную (host 192.168.100.30, port 10301), после чего
+сущность `stt.gigaam` выбирается в пайплайне. Пайплайн хранится в
+`/config/.storage/assist_pipeline.pipelines`; после правки контейнер `homeassistant`
+перезапускается через `docker restart homeassistant` в CT 109.

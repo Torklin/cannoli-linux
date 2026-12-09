@@ -61,6 +61,39 @@ var (
 	spkOn      = env("TAP_SPK_ON", "176")
 )
 
+// highPass is a one-pole high-pass on the microphone signal. Rooms bring fan and mains
+// rumble below a couple of hundred hertz, and both the end pointer and the recogniser work
+// on what is left: OpenCapsule does exactly this, and without it quiet speech sits a few
+// decibels above the rumble and never counts as speech.
+type highPass struct {
+	a      float64
+	x1, y1 float64
+}
+
+func newHighPass(cutoffHz, sampleRate float64) *highPass {
+	if cutoffHz <= 0 || sampleRate <= 0 || cutoffHz >= sampleRate/2 {
+		return &highPass{a: 1}
+	}
+	return &highPass{a: 1 / (1 + 2*math.Pi*cutoffHz/sampleRate)}
+}
+
+func (h *highPass) process(pcm []int16) {
+	if h == nil {
+		return
+	}
+	for i, x := range pcm {
+		y := h.a * (h.y1 + float64(x) - h.x1)
+		h.x1, h.y1 = float64(x), y
+		switch {
+		case y > math.MaxInt16:
+			y = math.MaxInt16
+		case y < math.MinInt16:
+			y = math.MinInt16
+		}
+		pcm[i] = int16(math.Round(y))
+	}
+}
+
 // sample32 reads one S32_LE sample and keeps its top half: the converter's samples are
 // left-aligned, so the model wants exactly these 16 bits.
 func sample32(b []byte, off int) int16 {
@@ -952,6 +985,7 @@ func main() {
 		carry := make([]int16, 0, 16)
 		refCarry := make([]int16, 0, 16)
 		pos := 0.0
+		hp := newHighPass(200, float64(rateSample))
 		chunkSize := int(modelRate / 100) // 10 ms at the rate the model is fed
 		chunk := make([]int16, 0, chunkSize)
 
@@ -994,6 +1028,7 @@ func main() {
 				lo := byte(uint16(mono[i]))
 				pending = append(pending, lo, byte(uint16(mono[i])>>8))
 			}
+			hp.process(mono)
 			for len(pending) >= 1920 {
 				stream(conn, pending[:1920])
 				pending = pending[1920:]
