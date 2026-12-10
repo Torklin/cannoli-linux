@@ -620,6 +620,8 @@ func startAssist() {
 			satStreaming = false
 			satPre, satPreBytes = nil, 0
 		}
+		idleFloor = -60
+		followMs = 0
 		followUntil = time.Now().Add(followWindow)
 		logf("assist: exited, follow-up for %s", followWindow)
 	}(cmd)
@@ -652,6 +654,9 @@ func voicePresent(buf []byte) bool {
 		return false
 	}
 	db := 10 * math.Log10(sum/float64(n)/32768/32768+1e-12)
+	if ringState == 3 || ringState == 4 || ringState == 2 {
+		return false // the unit is thinking or speaking: that is its own voice, not the user
+	}
 	if db > idleFloor+8 {
 		return true
 	}
