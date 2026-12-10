@@ -587,6 +587,7 @@ var (
 	idleFloor     float64
 	followMs      int
 	followOpened  bool
+	followMute    time.Time
 )
 
 func startAssist() {
@@ -623,6 +624,10 @@ func startAssist() {
 		}
 		idleFloor = -60
 		followMs = 0
+		// the stock unit chimes when it is ready for the next sentence, and without it there is
+		// no way to know when to speak
+		exec.Command("aplay", "-q", "-D", "speaker", "/usr/share/sounds/chime.wav").Run()
+		followMute = time.Now().Add(400 * time.Millisecond)
 		followUntil = time.Now().Add(followWindow)
 		logf("assist: exited, follow-up for %s", followWindow)
 	}(cmd)
@@ -657,6 +662,9 @@ func voicePresent(buf []byte) bool {
 	db := 10 * math.Log10(sum/float64(n)/32768/32768+1e-12)
 	if ringState == 3 || ringState == 4 || ringState == 2 {
 		return false // the unit is thinking or speaking: that is its own voice, not the user
+	}
+	if time.Now().Before(followMute) {
+		return false // our own ready-chime, not the user
 	}
 	if db > idleFloor+8 {
 		return true
