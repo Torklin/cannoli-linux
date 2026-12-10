@@ -552,7 +552,7 @@ const (
 	vadThresholdDB = 8.0
 	vadMinDBFS     = -70.0
 	vadStartMs     = 100
-	vadSilenceMs   = 1500
+	vadSilenceMs   = 2000
 	vadNoSpeechMs  = 8000
 	vadMaxMs       = 20000
 )
@@ -586,6 +586,7 @@ var (
 	followWindow  time.Duration
 	idleFloor     float64
 	followMs      int
+	followOpened  bool
 )
 
 func startAssist() {
@@ -709,6 +710,7 @@ func feedAssist(mono []int16) {
 					logf("follow-up: speech, opening a turn")
 					followMs = 0
 					followUntil = time.Time{}
+					followOpened = true
 					startAssist()
 				}
 			} else {
@@ -737,10 +739,13 @@ func feedAssist(mono []int16) {
 			assistIn.Write(q)
 		}
 		satStreaming = true
-		// the buffered seconds are the wake word and whatever came before it; the countdown for
-		// the user's command must start fresh from live audio, or the pause while the chime
-		// plays is mistaken for the end of the sentence
-		vadSpeech, vadSpeakMs, vadSilenceMS, vadElapsedMs = false, 0, 0, 0
+		// After a wake the buffered seconds are the wake word, and the countdown for the command
+		// has to start from live audio. A turn opened by the follow-up gate is the opposite
+		// case: the buffered seconds are the command itself, so its end pointer state stands.
+		if !followOpened {
+			vadSpeech, vadSpeakMs, vadSilenceMS, vadElapsedMs = false, 0, 0, 0
+		}
+		followOpened = false
 		satGainSet = false
 	}
 	if assistIn != nil {
