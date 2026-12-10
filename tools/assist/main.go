@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"flag"
 	"io"
 	"log"
 	"net/http"
@@ -60,6 +61,13 @@ type wsMsg struct {
 }
 
 func main() {
+	radioURL := flag.String("radio", "", "stream this URL through the speaker instead of running a turn")
+	flag.Parse()
+	if *radioURL != "" {
+		playRadio(*radioURL)
+		return
+	}
+
 	log.Printf("assist: start, token=%v pipeline=%q", os.Getenv("HA_TOKEN") != "", os.Getenv("HA_PIPELINE"))
 	haURL := env("HA_URL", "http://192.168.100.29:8123")
 	token := env("HA_TOKEN", "")
@@ -209,6 +217,50 @@ func readStdin() []byte {
 // play fetches the synthesised file, decodes it and hands raw samples to ALSA. Doing the
 // decoding here keeps the image free of an mp3 player, and the speaker chain stays the same
 // one everything else uses.
+// playRadio streams a radio station through the speaker. The unit has no media player of its
+// own, so the same mp3 decoder that plays answers is pointed at the stream and the decoded
+// samples are pushed straight into aplay; killing this process stops the station.
+func playRadio(url string) {
+	log.Printf("radio: %s", url)
+	resp, err := http.Get(url)
+	if err != nil {
+		log.Printf("radio fetch: %v", err)
+		return
+	}
+	defer resp.Body.Close()
+	dec, err := mp3.NewDecoder(resp.Body)
+	if err != nil {
+		log.Printf("radio decode: %v", err)
+		return
+	}
+	cmd := exec.Command("aplay", "-q", "-D", "speaker", "-f", "S16_LE",
+		"-r", fmt.Sprint(dec.SampleRate()), "-c", "2", "-t", "raw")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		log.Printf("radio pipe: %v", err)
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		log.Printf("radio aplay: %v", err)
+		return
+	}
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := dec.Read(buf)
+		if n > 0 {
+			if _, werr := in.Write(buf[:n]); werr != nil {
+				break
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	in.Close()
+	cmd.Wait()
+	log.Printf("radio: stopped")
+}
+
 func play(base, token, url string) {
 	if !strings.HasPrefix(url, "http") {
 		url = base + url

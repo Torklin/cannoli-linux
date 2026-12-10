@@ -17,6 +17,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"strconv"
@@ -581,6 +582,10 @@ var (
 	satMuteUntil  time.Time
 	satGain       float64
 	satGainSet    bool
+	followUntil   time.Time
+	followWindow  time.Duration
+	idleFloor     float64
+	followMs      int
 )
 
 func startAssist() {
@@ -605,6 +610,16 @@ func startAssist() {
 		return
 	}
 	assistCmd, assistIn = cmd, pw
+	go func(c *exec.Cmd) {
+		c.Wait()
+		if assistCmd == c {
+			assistIn, assistCmd = nil, nil
+			satStreaming = false
+			satPre, satPreBytes = nil, 0
+			followUntil = time.Now().Add(followWindow)
+			logf("assist: exited, follow-up until %s", followUntil.Format("15:04:05"))
+		}
+	}(cmd)
 	// our own wake chime is a clean tone right at the start of the stream; the recogniser
 	// transcribes it as words, which is why the transcript was nonsense
 	vadLogSec = 0
@@ -615,6 +630,36 @@ func startAssist() {
 	satStreaming = false
 	vadSpeech, vadSpeakMs, vadSilenceMS, vadElapsedMs = false, 0, 0, 0
 	logf("assist: started, preroll %.1fs", float64(satPreBytes)/2/satRate)
+}
+
+// voicePresent is a coarse energy gate for the follow-up window, where there is no turn yet
+// and therefore no end pointer running.
+func voicePresent(buf []byte) bool {
+	if len(buf) < 2 {
+		return false
+	}
+	sum := 0.0
+	n := 0
+	for i := 0; i+1 < len(buf); i += 2 {
+		v := float64(int16(binary.LittleEndian.Uint16(buf[i:])))
+		sum += v * v
+		n++
+	}
+	if n == 0 {
+		return false
+	}
+	db := 10 * math.Log10(sum/float64(n)/32768/32768+1e-12)
+	if db > idleFloor+10 {
+		return true
+	}
+	idleFloor = idleFloor*0.95 + db*0.05
+	if idleFloor < -70 {
+		idleFloor = -70
+	}
+	if idleFloor > -30 {
+		idleFloor = -30
+	}
+	return false
 }
 
 func stopAssist() {
@@ -644,6 +689,20 @@ func feedAssist(mono []int16) {
 	buf := resample16(mono)
 	if assistIn == nil {
 		pushPreroll(buf)
+		// right after an answer the user should not have to say the wake word again
+		if !followUntil.IsZero() && time.Now().Before(followUntil) {
+			if voicePresent(buf) {
+				followMs += 10
+				if followMs >= 30 {
+					logf("follow-up: speech, opening a turn")
+					followMs = 0
+					followUntil = time.Time{}
+					startAssist()
+				}
+			} else {
+				followMs = 0
+			}
+		}
 		return
 	}
 	if time.Now().Before(satMuteUntil) {
@@ -717,6 +776,74 @@ func resample16(mono []int16) []byte {
 	return buf
 }
 
+
+// radioCmd is the stream currently playing, if any.
+var radioCmd *exec.Cmd
+
+// startControl exposes the few commands Home Assistant needs to treat the unit as a media
+// player: play a station, stop, set the volume, and report state. The unit has no player of
+// its own, so playing a station means running the assistant binary in its radio mode.
+func init() {
+	followWindow = 8 * time.Second
+	idleFloor = -60
+}
+
+func startControl() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		playing := radioCmd != nil && radioCmd.Process != nil
+		fmt.Fprintf(w, "{\"playing\":%v,\"volume\":%d}", playing, readLevel())
+	})
+	mux.HandleFunc("/stop", func(w http.ResponseWriter, r *http.Request) {
+		stopRadio()
+		fmt.Fprint(w, "ok")
+	})
+	mux.HandleFunc("/volume", func(w http.ResponseWriter, r *http.Request) {
+		level, _ := strconv.Atoi(r.URL.Query().Get("level"))
+		if level < 0 {
+			level = 0
+		}
+		if level > 30 {
+			level = 30
+		}
+		writeLevel(level)
+		setVolume(level)
+		fmt.Fprintf(w, "volume %d", level)
+	})
+	mux.HandleFunc("/play", func(w http.ResponseWriter, r *http.Request) {
+		url := r.URL.Query().Get("url")
+		if url == "" {
+			http.Error(w, "url required", 400)
+			return
+		}
+		stopRadio()
+		cmd := exec.Command("/usr/local/bin/assist", "-radio", url)
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Start(); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		radioCmd = cmd
+		logf("radio: playing %s", url)
+		fmt.Fprint(w, "ok")
+	})
+	go func() {
+		logf("control on :8099")
+		if err := http.ListenAndServe(":8099", mux); err != nil {
+			logf("control: %v", err)
+		}
+	}()
+}
+
+func stopRadio() {
+	if radioCmd != nil && radioCmd.Process != nil {
+		radioCmd.Process.Kill()
+		radioCmd.Wait()
+		logf("radio: stopped")
+	}
+	radioCmd = nil
+}
 
 // scale applies the turn's gain, clipping at full scale rather than wrapping.
 func scale(buf []byte) {
@@ -961,6 +1088,7 @@ func main() {
 	// creates the control, and only then can the saved level be applied.
 	setVolume(readLevel())
 	logf("volume set to %d/30", readLevel())
+	startControl()
 	for {
 		cmd := exec.Command("arecord", "-D", dev, "-f", "S16_LE",
 			"-c", strconv.Itoa(channels), "-r", strconv.Itoa(rateSample), "-t", "raw")
