@@ -612,13 +612,16 @@ func startAssist() {
 	assistCmd, assistIn = cmd, pw
 	go func(c *exec.Cmd) {
 		c.Wait()
+		// the turn may already have been closed by the end pointer, in which case the handle is
+		// gone but the answer is still being spoken; the follow-up window belongs to the moment
+		// the child really exits, not to whoever cleared the handle first
 		if assistCmd == c {
 			assistIn, assistCmd = nil, nil
 			satStreaming = false
 			satPre, satPreBytes = nil, 0
-			followUntil = time.Now().Add(followWindow)
-			logf("assist: exited, follow-up until %s", followUntil.Format("15:04:05"))
 		}
+		followUntil = time.Now().Add(followWindow)
+		logf("assist: exited, follow-up for %s", followWindow)
 	}(cmd)
 	// our own wake chime is a clean tone right at the start of the stream; the recogniser
 	// transcribes it as words, which is why the transcript was nonsense
@@ -649,10 +652,14 @@ func voicePresent(buf []byte) bool {
 		return false
 	}
 	db := 10 * math.Log10(sum/float64(n)/32768/32768+1e-12)
-	if db > idleFloor+10 {
+	if db > idleFloor+8 {
 		return true
 	}
-	idleFloor = idleFloor*0.95 + db*0.05
+	if db < idleFloor {
+		idleFloor = idleFloor*0.9 + db*0.1
+	} else {
+		idleFloor = idleFloor*0.99 + db*0.01
+	}
 	if idleFloor < -70 {
 		idleFloor = -70
 	}
