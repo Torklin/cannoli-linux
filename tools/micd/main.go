@@ -588,6 +588,7 @@ var (
 	followMs      int
 	followOpened  bool
 	followMute    time.Time
+	followStart   bool
 	chimeEnd      time.Time
 	cueDone       time.Time
 )
@@ -639,8 +640,10 @@ func startAssist() {
 		// out of the turn for 300 ms after it
 		chimeEnd = time.Now().Add(300 * time.Millisecond)
 		followMute = time.Now().Add(300 * time.Millisecond)
-		followUntil = time.Now().Add(followWindow)
-		logf("assist: exited, follow-up for %s", followWindow)
+		// The wake path works; the follow-up kept inventing gates and losing words. This opens a
+		// real turn instead and lets the ordinary end pointer do the work.
+		followStart = true
+		logf("assist: exited, opening a follow-up turn")
 	}(cmd)
 	// our own wake chime is a clean tone right at the start of the stream; the recogniser
 	// transcribes it as words, which is why the transcript was nonsense
@@ -728,12 +731,14 @@ func feedAssist(mono []int16) {
 	skipBuffer := time.Now().Before(chimeEnd)
 	buf := resample16(mono)
 	if assistIn == nil {
+		if followStart {
+			followStart = false
+			startAssist()
+		}
 		if !skipBuffer {
 			pushPreroll(buf)
 		}
-		// the follow-up window has to end on its own: it lights the ring like listening, and
-		// without this the ring spins forever after an answer
-		if !followUntil.IsZero() && time.Now().After(followUntil) {
+		if false {
 			followUntil = time.Time{}
 			followMs = 0
 			if ringState == 1 {
@@ -741,8 +746,7 @@ func feedAssist(mono []int16) {
 				logf("follow-up ended, back to idle")
 			}
 		}
-		// right after an answer the user should not have to say the wake word again
-		if !followUntil.IsZero() && time.Now().Before(followUntil) {
+		if false {
 			if voicePresent(buf) {
 				followMs += 10
 				if followMs >= 15 {
