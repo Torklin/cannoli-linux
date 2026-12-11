@@ -588,6 +588,7 @@ var (
 	followMs      int
 	followOpened  bool
 	followMute    time.Time
+	prerollClear  bool
 )
 
 func startAssist() {
@@ -628,6 +629,7 @@ func startAssist() {
 		// no way to know when to speak
 		exec.Command("aplay", "-q", "-D", "speaker", "/usr/share/sounds/chime.wav").Run()
 		followMute = time.Now().Add(400 * time.Millisecond)
+		prerollClear = true // the buffer now holds our own ding, and it must not reach the recogniser
 		followUntil = time.Now().Add(followWindow)
 		logf("assist: exited, follow-up for %s", followWindow)
 	}(cmd)
@@ -707,6 +709,10 @@ func pushPreroll(buf []byte) {
 // feedAssist resamples to the 16 kHz the pipeline expects, keeps a preroll while idle and
 // endpoints the utterance with the timings above.
 func feedAssist(mono []int16) {
+	if prerollClear {
+		prerollClear = false
+		satPre, satPreBytes = nil, 0
+	}
 	buf := resample16(mono)
 	if assistIn == nil {
 		pushPreroll(buf)
