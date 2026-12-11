@@ -640,7 +640,13 @@ func startAssist() {
 	// our own wake chime is a clean tone right at the start of the stream; the recogniser
 	// transcribes it as words, which is why the transcript was nonsense
 	vadLogSec = 0
-	satMuteUntil = time.Now().Add(300 * time.Millisecond) // chime is 220 ms + 80 ms of slack
+	// the wake chime has to be kept out of the turn, but a follow-up has no chime: muting there
+	// would cut the first three hundred milliseconds of what the user is already saying
+	if !followOpened {
+		satMuteUntil = time.Now().Add(300 * time.Millisecond) // chime is 220 ms + 80 ms of slack
+	} else {
+		satMuteUntil = time.Time{}
+	}
 	logf("assist: pid %d", cmd.Process.Pid)
 	satCarry, satPos = satCarry[:0], 0
 	satGainSet = false // start fresh: the chime must not decide the gain for this turn
