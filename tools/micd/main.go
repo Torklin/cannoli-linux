@@ -628,7 +628,9 @@ func startAssist() {
 		// the stock unit chimes when it is ready for the next sentence, and without it there is
 		// no way to know when to speak
 		exec.Command("aplay", "-q", "-D", "speaker", "/usr/share/sounds/chime.wav").Run()
-		followMute = time.Now().Add(400 * time.Millisecond)
+		// aplay returns when the chime has been written out, so only a small margin is needed
+		// here; a generous one deafens the unit exactly while the user starts talking
+		followMute = time.Now().Add(100 * time.Millisecond)
 		prerollClear = true // the buffer now holds our own ding, and it must not reach the recogniser
 		followUntil = time.Now().Add(followWindow)
 		logf("assist: exited, follow-up for %s", followWindow)
@@ -730,7 +732,7 @@ func feedAssist(mono []int16) {
 		if !followUntil.IsZero() && time.Now().Before(followUntil) {
 			if voicePresent(buf) {
 				followMs += 10
-				if followMs >= 30 {
+				if followMs >= 20 {
 					logf("follow-up: speech, opening a turn")
 					followMs = 0
 					followUntil = time.Time{}
