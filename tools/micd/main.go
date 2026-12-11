@@ -589,6 +589,7 @@ var (
 	followOpened  bool
 	followMute    time.Time
 	chimeEnd      time.Time
+	cueDone       time.Time
 )
 
 func startAssist() {
@@ -627,13 +628,17 @@ func startAssist() {
 		followMs = 0
 		// the stock unit chimes when it is ready for the next sentence, and without it there is
 		// no way to know when to speak
-		// a short tick, not the wake chime: the cue has to be audible but every millisecond it
-		// lasts is a millisecond trimmed from the start of the user's sentence
-		exec.Command("aplay", "-q", "-D", "speaker", "/usr/share/sounds/volume.wav").Run()
+		// the same chime as the wake word: after the wake chime the user speaks immediately and
+		// is understood, so the follow-up should sound and behave identically
+		exec.Command("aplay", "-q", "-D", "speaker", "/usr/share/sounds/chime.wav").Run()
 		// nothing captured while our own cue sounds may enter the buffer at all: clearing it
 		// afterwards is a race, and losing that race sends the recogniser a beep and nothing else
-		chimeEnd = time.Now().Add(100 * time.Millisecond)
-		followMute = time.Now().Add(150 * time.Millisecond)
+		cueDone = time.Now()
+		logf("cue: playing at %s", cueDone.Format("15:04:05.000"))
+		// exactly the wake timing: the chime is 220 ms, and the wake path keeps the microphone
+		// out of the turn for 300 ms after it
+		chimeEnd = time.Now().Add(300 * time.Millisecond)
+		followMute = time.Now().Add(300 * time.Millisecond)
 		followUntil = time.Now().Add(followWindow)
 		logf("assist: exited, follow-up for %s", followWindow)
 	}(cmd)
@@ -741,7 +746,7 @@ func feedAssist(mono []int16) {
 			if voicePresent(buf) {
 				followMs += 10
 				if followMs >= 15 {
-					logf("follow-up: speech, opening a turn")
+					logf("follow-up: speech %v after the cue, opening a turn", time.Since(cueDone).Round(time.Millisecond))
 					followMs = 0
 					followUntil = time.Time{}
 					followOpened = true
