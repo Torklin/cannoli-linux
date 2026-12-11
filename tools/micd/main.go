@@ -677,8 +677,8 @@ func voicePresent(buf []byte) bool {
 		return false
 	}
 	db := 10 * math.Log10(sum/float64(n)/32768/32768+1e-12)
-	if ringState == 3 || ringState == 4 || ringState == 2 {
-		return false // the unit is thinking or speaking: that is its own voice, not the user
+	if assistCmd != nil {
+		return false // a turn is running: whatever the microphone hears is the unit's own voice
 	}
 	if time.Now().Before(followMute) {
 		return false // our own ready-chime, not the user
