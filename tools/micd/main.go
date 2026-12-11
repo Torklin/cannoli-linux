@@ -1118,6 +1118,16 @@ func main() {
 
 	logf("listening on %s, model %s at %.0f Hz", dev, modelPath, modelRate)
 
+	// A ring that stays lit with no turn behind it looks like a unit that never finishes
+	// booting, and that is what a stuck listening animation looks like from outside.
+	go func() {
+		for range time.Tick(time.Second) {
+			if ringState == 1 && assistIn == nil && followUntil.IsZero() {
+				ringState = 0
+			}
+		}
+	}()
+
 	// The softvol control does not exist until the PCM has been opened once, and it comes
 	// back at a whisper after every boot. Opening it with a fifth of a second of silence
 	// creates the control, and only then can the saved level be applied.
