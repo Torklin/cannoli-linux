@@ -638,11 +638,9 @@ func startAssist() {
 		logf("cue: playing at %s", cueDone.Format("15:04:05.000"))
 		// exactly the wake timing: the chime is 220 ms, and the wake path keeps the microphone
 		// out of the turn for 300 ms after it
-		// Follow-ups without the wake word are off. The wake path is the one that works, and the
-		// half-working follow-up kept opening turns on the tail of its own answer. The stock unit
-		// ships with follow-ups disabled for the same reason; say "Алекса" for the next request.
-		ringState = 0
-		logf("assist: exited, idle")
+		// the stock unit keeps listening after an answer, so the next sentence needs no wake word
+		followStart = true
+		logf("assist: exited, listening for a follow-up")
 	}(cmd)
 	// our own wake chime is a clean tone right at the start of the stream; the recogniser
 	// transcribes it as words, which is why the transcript was nonsense
@@ -735,6 +733,7 @@ func feedAssist(mono []int16) {
 			// the buffered seconds are the tail of the answer itself; sending them would give the
 			// recogniser its own voice to interpret
 			satPre, satPreBytes = nil, 0
+			ringState = 1 // lit and listening, the way the stock unit shows it
 			startAssist()
 		}
 		if !skipBuffer {
