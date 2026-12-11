@@ -588,7 +588,7 @@ var (
 	followMs      int
 	followOpened  bool
 	followMute    time.Time
-	prerollClear  bool
+	chimeEnd      time.Time
 )
 
 func startAssist() {
@@ -630,10 +630,10 @@ func startAssist() {
 		// a short tick, not the wake chime: the cue has to be audible but every millisecond it
 		// lasts is a millisecond trimmed from the start of the user's sentence
 		exec.Command("aplay", "-q", "-D", "speaker", "/usr/share/sounds/volume.wav").Run()
-		// aplay returns when the chime has been written out, so only a small margin is needed
-		// here; a generous one deafens the unit exactly while the user starts talking
-		followMute = time.Now().Add(80 * time.Millisecond)
-		prerollClear = true // the buffer now holds our own ding, and it must not reach the recogniser
+		// nothing captured while our own cue sounds may enter the buffer at all: clearing it
+		// afterwards is a race, and losing that race sends the recogniser a beep and nothing else
+		chimeEnd = time.Now().Add(100 * time.Millisecond)
+		followMute = time.Now().Add(150 * time.Millisecond)
 		followUntil = time.Now().Add(followWindow)
 		logf("assist: exited, follow-up for %s", followWindow)
 	}(cmd)
@@ -713,13 +713,13 @@ func pushPreroll(buf []byte) {
 // feedAssist resamples to the 16 kHz the pipeline expects, keeps a preroll while idle and
 // endpoints the utterance with the timings above.
 func feedAssist(mono []int16) {
-	if prerollClear {
-		prerollClear = false
-		satPre, satPreBytes = nil, 0
-	}
+	// the cue and the few milliseconds around it are ours, not the user's
+	skipBuffer := time.Now().Before(chimeEnd)
 	buf := resample16(mono)
 	if assistIn == nil {
-		pushPreroll(buf)
+		if !skipBuffer {
+			pushPreroll(buf)
+		}
 		// the follow-up window has to end on its own: it lights the ring like listening, and
 		// without this the ring spins forever after an answer
 		if !followUntil.IsZero() && time.Now().After(followUntil) {
