@@ -733,6 +733,9 @@ func feedAssist(mono []int16) {
 	if assistIn == nil {
 		if followStart {
 			followStart = false
+			// the buffered seconds are the tail of the answer itself; sending them would give the
+			// recogniser its own voice to interpret
+			satPre, satPreBytes = nil, 0
 			startAssist()
 		}
 		if !skipBuffer {
