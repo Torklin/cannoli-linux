@@ -710,6 +710,16 @@ func feedAssist(mono []int16) {
 	buf := resample16(mono)
 	if assistIn == nil {
 		pushPreroll(buf)
+		// the follow-up window has to end on its own: it lights the ring like listening, and
+		// without this the ring spins forever after an answer
+		if !followUntil.IsZero() && time.Now().After(followUntil) {
+			followUntil = time.Time{}
+			followMs = 0
+			if ringState == 1 {
+				ringState = 0
+				logf("follow-up ended, back to idle")
+			}
+		}
 		// right after an answer the user should not have to say the wake word again
 		if !followUntil.IsZero() && time.Now().Before(followUntil) {
 			if voicePresent(buf) {
