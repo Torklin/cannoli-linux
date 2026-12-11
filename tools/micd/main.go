@@ -638,12 +638,11 @@ func startAssist() {
 		logf("cue: playing at %s", cueDone.Format("15:04:05.000"))
 		// exactly the wake timing: the chime is 220 ms, and the wake path keeps the microphone
 		// out of the turn for 300 ms after it
-		chimeEnd = time.Now().Add(300 * time.Millisecond)
-		followMute = time.Now().Add(300 * time.Millisecond)
-		// The wake path works; the follow-up kept inventing gates and losing words. This opens a
-		// real turn instead and lets the ordinary end pointer do the work.
-		followStart = true
-		logf("assist: exited, opening a follow-up turn")
+		// Follow-ups without the wake word are off. The wake path is the one that works, and the
+		// half-working follow-up kept opening turns on the tail of its own answer. The stock unit
+		// ships with follow-ups disabled for the same reason; say "Алекса" for the next request.
+		ringState = 0
+		logf("assist: exited, idle")
 	}(cmd)
 	// our own wake chime is a clean tone right at the start of the stream; the recogniser
 	// transcribes it as words, which is why the transcript was nonsense
