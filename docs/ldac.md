@@ -139,3 +139,26 @@ what is wrong here.
 Rolled back to 5.86 and the stock chain (bluealsa without LDAC, pairing agent, btplay) — aptX HD
 plays again. The next real lead is below the audio stack: packet-level tracing inside `btbridge`,
 which needs its sources.
+
+## BlueZ master + bluealsa 4.3.1: incompatible, and where that leaves us (2026-12-12)
+
+The fix that is not in any release (`8d20a62 audio: Fix service stuck connecting when stream is
+released`, 2026-12-09) was built from master for armv7 and run in a chroot. It gets **further than
+any release**: BlueZ now actually tries `SetConfiguration`, which the released versions never did.
+It then fails because the newer daemon and our bluealsa 4.3.1 disagree about the endpoint API:
+
+```
+avdtp.c:handle_unanswered_req() No reply to SetConfiguration request
+media.c:endpoint_reply() Endpoint replied with an error: org.freedesktop.DBus.Error.InvalidArgs
+service.c:btd_service_connect() a2dp-source profile connect failed: Resource busy
+```
+
+So the phone connects and drops. A proper test needs **bluealsa 5.0**, which also carries LHDC v3 -
+one build would answer both questions. That build is the blocker:
+
+* on the unit: no compiler and ~120 MB free, not enough for build-base;
+* on the laptop under `qemu-arm-static`: `apk` and `gcc` crash or leave a broken conftest, so
+  `configure` fails with "C compiler cannot create executables".
+
+Until a reliable armv7 build environment exists, LDAC and LHDC stay out of reach. The stock chain
+(BlueZ 5.86, bluealsa 4.3.1, aptX HD) was restored and works.
