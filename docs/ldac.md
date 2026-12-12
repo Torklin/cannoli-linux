@@ -244,3 +244,26 @@ The remaining way to see whether the chip hands LDAC media to userspace is a sys
 works on a static Go binary, or the bridge's own sources with a log line. Nothing above the bridge
 can be changed further - BlueZ master, bluealsa 5.0 and a real LDAC decoder were already built and
 made no difference to the ACL counter.
+
+## LHDC: what is actually missing (2026-12-12)
+
+Researched while the LDAC question was still open, and the answer is different from LDAC in a way
+that matters.
+
+* **LHDC v5 exists and the phone has it.** Savitech's codec, up to 1 Mbit/s, 96 kHz; Android 17
+  added LHDC v5 support for Pixel phones.
+* **bluez-alsa does not support LHDC v5.** `src/a2dp-lhdc.c` handles v2 (refused), v3 (decoded) and
+  v5 with an explicit `error("LHDC v5 is not supported yet")`, in **both** v5.0.0 and master.
+* **A v5 decoder exists in the open**, contrary to what the packaging situation suggests:
+  `sprlightning/liblhdcv5dec` builds on armv7 with a two-line stub for `common/bt_trace.h`
+  (`LOG_DEBUG`/`LOG_INFO`/`LOG_WARN`/`LOG_ERROR` are the only things it needs) and exports
+  `lhdcv5BT_dec_init_decoder`, `lhdcv5BT_dec_decode`, `lhdcv5BT_dec_deinit_decoder`.
+* **The API does not match.** bluealsa expects the Savitech SDK shape:
+  `lhdcBT_dec_init_decoder(&config)` (one argument, no handle), `lhdcBT_dec_decode(frame, len, pcm,
+  &out, 24)`, `lhdcBT_dec_deinit_decoder(NULL)`, `lhdcBT_dec_strerror(rv)`. The open library wants
+  an explicit handle. A thin shim can bridge that, but it only helps for **v3**, because the v5
+  branch in bluealsa never reaches a decoder.
+
+So LHDC is blocked one level earlier than LDAC: not by the bridge, by missing v5 support in bluealsa.
+Making it work means patching `a2dp-lhdc.c` to parse the v5 configuration and drive the v5 decoder -
+a real feature, not a build flag.
