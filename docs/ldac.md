@@ -56,3 +56,22 @@ HCI bridge), not in the decoder.
 3. **Check the LDAC capability bytes** against AOSP's `a2dp_vendor_ldac_build_codec_caps()`: the
    structure is vendor id (4), codec id (2), frequency mask (1), channel-mode mask (1) — the phone
    accepted our configuration, so this is the least likely remaining cause.
+
+## Measured: the link carries nothing (2026-12-12)
+
+With LDAC negotiated and the transport `active` (`Configuration: 2d 01 00 00 aa 00 04 01`,
+Sony `0x012D`, LDAC `0x00AA`), the HCI ACL counter was sampled five seconds apart:
+
+```
+before: 75843   after: 75843   delta: 0
+```
+
+Not a single ACL byte. aptX HD on the same unit, same bridge, same phone moves that counter.
+So the frames never reach the HCI layer at all — the loss is **in `btbridge` or below it**,
+not in BlueZ and not in the decoder. Combined with the earlier experiment (LDAC forced to
+330 kbit/s was equally silent) this rules out bandwidth as well as the audio stack.
+
+What this leaves: the phone believes it is streaming while the relay does not deliver, which
+points at the A2DP stream setup over L2CAP rather than at the media path. The next measurement
+should be the same counter during aptX HD playback, recorded side by side, and then packet
+counts inside `btbridge` if its sources can be obtained.
