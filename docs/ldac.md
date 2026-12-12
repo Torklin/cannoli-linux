@@ -91,3 +91,35 @@ So the bridge carries standard codecs and aptX without trouble, and LDAC produce
 all while the transport claims to be running. That makes LHDC, another vendor codec with its own
 AVDTP framing, a poor bet: it would go through the same path that drops Sony's packets. Opus was
 the one standardised candidate left and this phone does not offer it over A2DP.
+
+## Root cause found: BlueZ refuses to configure the LDAC transport (2026-12-12)
+
+bluealsa's own log, at `--loglevel=info`, on every attempt:
+
+```
+E: Transport already configured: /org/bluez/hci0/dev_.../sep5/fd0
+E: Couldn't set A2DP configuration: GDBus.Error:org.bluez.Error.Failed: Resource temporarily unavailable
+E: Couldn't select codec: LDAC: I/O error
+```
+
+So the phone configures LDAC, the transport exists and reports `active`, and then bluealsa cannot
+set the configuration because BlueZ answers "already configured" with `EAGAIN`. No
+configuration, no decoder, no media packets — which is exactly the zero ACL packets measured
+above. aptX does not need this step, which is why it works on the same bridge.
+
+This is the stale AVDTP state bug fixed upstream in BlueZ (`audio: Fix stale AVDTP connecting
+state`): after a failed or interrupted attempt the stream endpoint stays configured, and every
+later attempt fails until the pairing is rebuilt.
+
+Ways forward, in order of cheapness:
+
+1. **Re-pair the phone** (forget the unit on the phone, remove it on the unit, pair again) and
+   select LDAC as the first thing. This is the known workaround.
+2. **Newer BlueZ.** Alpine v3.24 carries `bluez-5.86-r2`; the fix is in newer releases.
+3. Give `btbridge` sources and trace whether the transport is also left half-open on that side.
+
+Two side findings from the same session, worth keeping: bluealsa's storage defaults to
+`/usr/var/lib/bluealsa`, which is read-only squashfs on this image (`--loglevel=info` reports
+`Couldn't save storage`); a `mount --bind /var/lib/bluealsa /usr/var/lib/bluealsa` makes it
+writable. And the transport's negotiated rate must be matched by the reader: LDAC at `04` in the
+configuration byte is 44.1 kHz, at `20` is 48 kHz.
