@@ -351,3 +351,31 @@ Tools left behind for the next attempt:
 * `tools/lhdc-sink/ref/` - the bluealsa sources that were patched, plus `bluetooth-a2dp.h` with the
   corrected byte-aligned `a2dp_lhdc_v5_t`.
 * `docs/lhdc-sink-design.md` - the decoder API, the frame framing and the patch plan.
+
+## Phone-side view (adb, 2026-12-12 night)
+
+Connected the Pixel 7 (Android 17, `CP4A.261205.008.B2`) over adb and read its Bluetooth stack log.
+Two findings that no amount of work on the unit could have produced:
+
+1. **LDAC never leaves the phone because its encoder fails.**
+   ```
+   a2dp_vendor_ldac_encoder.cc:328 a2dp_vendor_ldac_feeding_reset: PCM bytes per tick 7680
+   a2dp_vendor_ldac_encoder.cc:458 a2dp_ldac_encode_frames: LDAC encoding error: -1 api_error = 1000
+   ```
+   Thousands of these, one per frame. This happens at 96 kHz **and** after capping the sink to
+   44.1/48 kHz - the negotiation follows our capabilities (`Configuration: 2d 01 00 00 aa 00 10 01`,
+   48 kHz stereo), the phone reports `BTAV_AUDIO_STATE_STARTED`, feeds 7680 PCM bytes per tick, and
+   then every `ldacBT_encode` call fails. So the ACL counter reading zero was never the bridge
+   dropping data: there was nothing to drop.
+
+2. **LHDC is not even considered.** The log contains no LHDC decision at all - not a rejection, not a
+   match failure, nothing. The phone asks for our SEP capabilities (confirmed from the unit side),
+   and then simply never lists the codec.
+
+Both point the same way: what remains is inside the phone's A2DP source, not in the unit's
+capabilities or in the bridge. The unit's side is done - decoder, patched daemon, byte-correct
+capabilities, verified over the air.
+
+Worth recording for whoever continues: the LDAC encoder error appears even though the phone's own
+headphones work with LDAC, so it is specific to this sink. The next thing to compare would be what a
+working sink does differently at the L2CAP/AVDTP level (MTU, delay reporting), not the codec caps.
