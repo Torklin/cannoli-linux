@@ -43,7 +43,10 @@ def fb(*args, timeout=1800):
 def enter_fastboot():
     log("access payload:", ACCESS.stat().st_size, "bytes")
     data = ACCESS.read_bytes()
-    input("Disconnect Echo power, then press Enter: ")
+    try:
+        input("Disconnect Echo power, then press Enter: ")
+    except EOFError:
+        log("no keyboard: listening for the preloader right away")
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         ready = threading.Event()
         fut = pool.submit(bl2.listen, seconds=300, ready=ready)

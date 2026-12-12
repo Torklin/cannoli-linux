@@ -40,7 +40,10 @@ def main():
     data = PAYLOAD.read_bytes()
     log("payload:", PAYLOAD, len(data), "bytes")
 
-    input("Disconnect Echo power, then press Enter: ")
+    try:
+        input("Disconnect Echo power, then press Enter: ")
+    except EOFError:
+        log("no keyboard: listening for the preloader right away")
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         ready = threading.Event()
         fut = pool.submit(bl2.listen, seconds=300, ready=ready)

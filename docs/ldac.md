@@ -49,9 +49,10 @@ HCI bridge), not in the decoder.
    is unavailable. Options: obtain the bridge's source and log packet types, or put a USB Bluetooth
    dongle on a PC and use it as a reference LDAC sink (a phone that plays LDAC into that sink
    proves the phone transmits).
-2. **Suspect: the bridge's throughput.** aptX HD (≈576 kbit/s) passes, LDAC (≈990 kbit/s) does not;
-   the bridge is a userspace relay over SDIO, so dropped/late ACL packets are plausible. The bridge
-   currently logs no drops, which is why this is not proven yet.
+2. ~~**Suspect: the bridge's throughput.**~~ **Ruled out (2026-12-12).** The phone was set to
+   send LDAC at **330 kbit/s** — well below aptX HD, which passes on the same bridge — and the
+   result was still silence. Bandwidth is therefore not the cause; it is the framing or the
+   codec configuration that differs, not the rate. Do not start from this hypothesis again.
 3. **Check the LDAC capability bytes** against AOSP's `a2dp_vendor_ldac_build_codec_caps()`: the
    structure is vendor id (4), codec id (2), frequency mask (1), channel-mode mask (1) — the phone
    accepted our configuration, so this is the least likely remaining cause.
