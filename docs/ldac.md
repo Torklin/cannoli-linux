@@ -123,3 +123,19 @@ Two side findings from the same session, worth keeping: bluealsa's storage defau
 `Couldn't save storage`); a `mount --bind /var/lib/bluealsa /usr/var/lib/bluealsa` makes it
 writable. And the transport's negotiated rate must be matched by the reader: LDAC at `04` in the
 configuration byte is 44.1 kHz, at `20` is 48 kHz.
+
+## BlueZ 5.88 tested, no change (2026-12-12)
+
+Alpine edge carries `bluez-5.88-r0` against the installed `5.86`. It was installed into a throwaway
+root (`apk add --root /tmp/btz/root -X .../edge/main bluez`), started in a chroot with `/proc`,
+`/sys`, `/dev`, the D-Bus socket and `/var/lib/bluetooth` bind-mounted, so bonds stayed intact and
+the image was not touched.
+
+Result: the same behaviour. LDAC negotiates (`Configuration: 2d 01 00 00 aa 00 20 01`), the
+transport reports `active`, the reader is open, and the ACL counter still does not move; bluealsa
+reports `BT read error: Connection aborted`. So the stale-AVDTP fix, if 5.88 carries it, is not
+what is wrong here.
+
+Rolled back to 5.86 and the stock chain (bluealsa without LDAC, pairing agent, btplay) — aptX HD
+plays again. The next real lead is below the audio stack: packet-level tracing inside `btbridge`,
+which needs its sources.
