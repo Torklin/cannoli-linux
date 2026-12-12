@@ -267,3 +267,25 @@ that matters.
 So LHDC is blocked one level earlier than LDAC: not by the bridge, by missing v5 support in bluealsa.
 Making it work means patching `a2dp-lhdc.c` to parse the v5 configuration and drive the v5 decoder -
 a real feature, not a build flag.
+
+## Who implements what, as of 2026-12-12
+
+Checked all three stacks in current source, not from packaging:
+
+| stack | LHDC v3 decode | LHDC v5 decode |
+|---|---|---|
+| bluez-alsa 5.0 / master | yes | **no** - `error("LHDC v5 is not supported yet")` |
+| PipeWire master (`a2dp-codec-lhdc.c`) | - | **encode only** - the only call is `lhdcv5BT_encode()` |
+
+So PipeWire does have an LHDC v5 codec, but as a **source** (sending to headphones), not as a sink.
+No open project currently implements an LHDC v5 **sink**. That is why the codec cannot simply be
+"enabled": the receiving half does not exist anywhere yet.
+
+An open v5 decoder does exist (`sprlightning/liblhdcv5dec`, builds on armv7 with a stub for
+`common/bt_trace.h`) and exports `lhdcv5BT_dec_init_decoder/decode/deinit_decoder`. Writing a sink
+means either patching `a2dp-lhdc.c` in bluealsa, or registering an A2DP endpoint directly with
+BlueZ's Media API and feeding that decoder: read RTP from the transport fd, decode, write PCM to
+ALSA. Both are real implementations, of the same order as adding a codec to a media stack.
+
+Until one exists, LHDC stays off this unit regardless of btbridge - the bridge question for LHDC
+has never even been reached.
