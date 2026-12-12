@@ -162,3 +162,44 @@ one build would answer both questions. That build is the blocker:
 
 Until a reliable armv7 build environment exists, LDAC and LHDC stay out of reach. The stock chain
 (BlueZ 5.86, bluealsa 4.3.1, aptX HD) was restored and works.
+
+## Building newer Bluetooth code on Proxmox (works)
+
+The laptop was the wrong place: it sleeps and `qemu-arm-static` segfaults on `apk` and `gcc`. The
+Proxmox host works, and this recipe is reproducible:
+
+```sh
+# on the host (Debian 12)
+sudo apt-get install -y qemu-user-static binfmt-support
+mkdir -p /opt/armbuild && cd /opt/armbuild
+wget -q https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/armv7/alpine-minirootfs-3.24.4-armv7.tar.gz -O mini.tgz
+mkdir root && tar -xzf mini.tgz -C root
+cp /etc/resolv.conf root/etc/resolv.conf
+printf "https://dl-cdn.alpinelinux.org/alpine/v3.24/main\nhttps://dl-cdn.alpinelinux.org/alpine/v3.24/community\n" > root/etc/apk/repositories
+sudo chroot root /bin/sh          # binfmt makes this native; `uname -m` answers armv7l
+```
+
+Inside: `apk add build-base alsa-lib-dev autoconf automake libtool pkgconf glib-dev dbus-dev git
+linux-headers sbc-dev libldac-dev bluez-dev py3-docutils`.
+
+### bluez-alsa 5.0.0 builds
+
+```sh
+git clone --depth 1 --branch v5.0.0 https://github.com/arkq/bluez-alsa /bluez-alsa
+cd /bluez-alsa && autoreconf --install
+./configure --enable-a2dp --enable-ldac --disable-hfp --disable-hsp --prefix=/usr
+make -j4          # src/bluealsad, 687 KB
+```
+
+Note the daemon was renamed: it is **`bluealsad`** in 5.0, not `bluealsa`.
+
+### What still blocks LDAC as a sink
+
+`apk add libldac-dev` provides only `libldacBT_enc` and `libldacBT_abr` - encoders. A sink needs
+`libldacBT_dec.so.2`, which Alpine does not package. Building it from
+`github.com/open-vela/external_libldac` with a plain `gcc -shared src/*.c` fails on undefined
+`reconst_*` symbols, so that library needs an actual port, not a compile. LHDC v3 in bluealsa 5.0
+has the same shape: the codec is there, the decoder library is not.
+
+So the honest ceiling for this unit today is **aptX HD**, and everything above it needs someone to
+port a decoder library before BlueZ even enters the picture.
