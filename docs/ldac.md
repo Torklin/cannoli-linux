@@ -289,3 +289,39 @@ ALSA. Both are real implementations, of the same order as adding a codec to a me
 
 Until one exists, LHDC stays off this unit regardless of btbridge - the bridge question for LHDC
 has never even been reached.
+
+## Correction: the first LHDC "decoder" was a stub; a real one exists (2026-12-12)
+
+`liblhdcv5dec` (sprlightning) builds, but it does **not decode**: its source logs
+`"Decoder initialized with sine wave"` and returns `generate_sine_sample()`. It is an API
+placeholder for testing negotiation. Claiming it was a decoder was wrong.
+
+The real implementation is **`WillyBilly06/LHDC-V5-Decoder`**: a from-scratch, portable C decoder
+for LHDC V5, written to run on an ESP32 inside a Bluedroid A2DP **sink**. It contains entropy
+decoding (`lhdc_entropy_dec.c`), an IMDCT (`lhdc_imdct.c`), tables, and an `a2dp_integration/`
+plus a complete `WROVER_A2DP_Sink` example. Its API:
+
+```c
+size_t lhdc_dec_get_workspace_size(uint32_t sample_rate, uint8_t frame_duration);
+lhdc_decoder_t *lhdc_dec_init(void *workspace, const lhdc_dec_config_t *config);
+void lhdc_dec_deinit(lhdc_decoder_t *dec);
+```
+
+Also worth knowing: **bluealsa 5.0 already carries the LHDC v5 capability code** -
+`a2dp_lhdc_v5_t`, `a2dp_lhdc_v5_caps_intersect()`, `a2dp_lhdc_v5_source` - and refuses only in the
+decode path (`error("LHDC v5 is not supported yet")`). So the work is not "add a codec from scratch",
+it is "wire a decoder into an existing v5 branch".
+
+And BlueZ's Media API documents `RegisterEndpoint` with `UUID`, `Codec` and `Vendor` (company ID and
+codec ID tuple), so a standalone LHDC v5 sink endpoint is also possible without touching bluealsa at
+all - `endpoint.register <UUID> <codec:company>`.
+
+Summary of the real state:
+
+| piece | status |
+|---|---|
+| LHDC v5 decoder | exists, portable C, ESP32-oriented (`WillyBilly06/LHDC-V5-Decoder`) |
+| LHDC v5 sink in bluealsa | v5 caps/negotiation present, decode path stubbed |
+| LHDC v5 sink in PipeWire | encode only |
+| LHDC v5 on the phone | yes (user confirmed) |
+| btbridge with LHDC | untested, unreachable until a sink exists |
