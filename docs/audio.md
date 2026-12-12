@@ -69,3 +69,23 @@ amixer -c 0 cset numid=76 1
 It is not sticky across a reboot, so `scripts/audio-unmute.sh` waits for `/dev/snd/controlC0` and
 sets it from `inittab` on every boot. Verified on the unit: after a reboot the control reads
 `values=1` and Bluetooth playback is audible.
+
+## Форматы вывода: 32 бита и 96 кГц
+
+Проверено на самом юните (`aplay -D hw:0,1`):
+
+```
+S16_LE -> работает
+S24_LE -> Sample format non available   (упакованные 24 бита не поддерживаются)
+S32_LE -> работает
+96000 Гц + S32 -> работает
+```
+
+Поэтому `pcm.speaker_raw` в `asound.conf` просит **S32_LE**. Путь был прибит к S16,
+и любой 24-битный кодек (aptX HD, LDAC) обрезался на входе — именно это имелось в виду
+под «высокий битрейт обрежется нашим трактом».
+
+Усилитель — **Maxim MAX98396** (моно). Его гейн — `numid=75` (0..20), и раньше он стоял
+в нуле, а громкость делал цифровой аттенюатор кодека `numid=74` (0..201, где 201 = 0 дБ).
+Цифровое ослабление на −10 дБ и давало «плоский» звук: `setVolume` теперь держит `74` на
+201 и двигает `75`. `numid=68` — DRE (динамическое расширение), 0..15, стоит 11.
