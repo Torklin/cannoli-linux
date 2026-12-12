@@ -225,3 +225,22 @@ by 2 packets in five seconds instead of hundreds.
 That closes it: the loss is in `btbridge` or below, in how it carries Sony's A2DP stream. No
 userspace version of BlueZ or bluealsa can fix that. Either the bridge gets sources and a fix, or
 LDAC and LHDC stay off this unit. aptX HD remains the ceiling, and it works.
+
+## Trying to see inside btbridge (2026-12-12)
+
+Two attempts, both blocked by how the bridge is built:
+
+1. **`LD_PRELOAD` shim** (`tools/btbridge-h4tap/h4tap.c`) that counts H4 packet types on the
+   descriptors crossing the bridge. It compiles and loads, but btbridge is a **statically linked
+   Go binary** (`go1.27.4`, no dynamic section), so it makes syscalls directly and libc interposition
+   never runs. The shim is kept in the tree because it works for any dynamically linked relay, and
+   because it documents the idea.
+2. **`strace`** from the Alpine armv7 chroot. It needs `libdw.so.1` (elfutils), which the unit does
+   not carry, and shipping the library set alongside it was not finished. `strace` also needs to be
+   started as the bridge's parent, so the bridge would have to be re-parented at a moment when the
+   adapter is already down.
+
+The remaining way to see whether the chip hands LDAC media to userspace is a syscall tracer that
+works on a static Go binary, or the bridge's own sources with a log line. Nothing above the bridge
+can be changed further - BlueZ master, bluealsa 5.0 and a real LDAC decoder were already built and
+made no difference to the ACL counter.
