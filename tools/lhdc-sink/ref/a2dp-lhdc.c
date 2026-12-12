@@ -18,6 +18,9 @@
 
 #include <lhdcBT.h>
 #include <lhdcBT_dec.h>
+#if HAVE_LHDC_V5_DECODE
+# include <lhdc_dec.h>
+#endif
 
 #include "a2dp.h"
 #include "audio.h"
@@ -39,6 +42,14 @@ static const struct a2dp_bit_mapping a2dp_lhdc_rates[] = {
 	{ LHDC_SAMPLING_FREQ_44100, { 44100 } },
 	{ LHDC_SAMPLING_FREQ_48000, { 48000 } },
 	{ LHDC_SAMPLING_FREQ_96000, { 96000 } },
+	{ 0 },
+};
+
+/* LHDC v5 uses a different sampling frequency mask than v2/v3. */
+static const struct a2dp_bit_mapping a2dp_lhdc_v5_rates[] = {
+	{ LHDC_V5_SAMPLING_FREQ_44100, { 44100 } },
+	{ LHDC_V5_SAMPLING_FREQ_48000, { 48000 } },
+	{ LHDC_V5_SAMPLING_FREQ_96000, { 96000 } },
 	{ 0 },
 };
 
@@ -102,7 +113,7 @@ static error_code_t a2dp_lhdc_v5_caps_foreach_sample_rate(
 		void *userdata) {
 	const a2dp_lhdc_v5_t *caps = capabilities;
 	if (stream == A2DP_MAIN)
-		return a2dp_bit_mapping_foreach(a2dp_lhdc_rates, caps->sampling_freq, func, userdata);
+		return a2dp_bit_mapping_foreach(a2dp_lhdc_v5_rates, caps->sampling_freq, func, userdata);
 	return ERROR_CODE_INVALID_STREAM;
 }
 
@@ -141,7 +152,7 @@ static void a2dp_lhdc_v5_caps_select_sample_rate(
 		unsigned int rate) {
 	a2dp_lhdc_v5_t *caps = capabilities;
 	if (stream == A2DP_MAIN)
-		caps->sampling_freq = a2dp_bit_mapping_lookup_value(a2dp_lhdc_rates,
+		caps->sampling_freq = a2dp_bit_mapping_lookup_value(a2dp_lhdc_v5_rates,
 				caps->sampling_freq, rate);
 }
 
@@ -413,7 +424,19 @@ fail_open_lhdc:
 	return NULL;
 }
 
+#if HAVE_LHDC_V5_DECODE
+void *a2dp_lhdc_v5_dec_thread(struct ba_transport_pcm * t_pcm);
+#endif
+
 void *a2dp_lhdc_dec_thread(struct ba_transport_pcm *t_pcm) {
+
+#if HAVE_LHDC_V5_DECODE
+	/* LHDC v5 has its own decode path: the payload layout and the decoder are
+	 * different from the Savitech v3 API the rest of this function uses. */
+	if (ba_transport_get_codec(t_pcm->t) ==
+			A2DP_CODEC_VENDOR_ID(LHDC_V5_VENDOR_ID, LHDC_V5_CODEC_ID))
+		return a2dp_lhdc_v5_dec_thread(t_pcm);
+#endif
 
 	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL);
 	pthread_cleanup_push(PTHREAD_CLEANUP(ba_transport_pcm_thread_cleanup), t_pcm);
@@ -522,6 +545,212 @@ fail_open:
 	return NULL;
 }
 
+#if HAVE_LHDC_V5_DECODE
+
+/* LHDC v5 uses an independent decoder (WillyBilly06/LHDC-V5-Decoder) instead of
+ * the Savitech v3 API: the payload layout and the configuration differ. */
+
+#define LHDC_V5_FRAG_MAX 8192
+#define LHDC_V5_MAX_PCM_FRAMES 1920
+
+struct lhdc_v5_dec_state {
+	lhdc_decoder_t * dec;
+	void * workspace;
+	uint8_t frag[LHDC_V5_FRAG_MAX];
+	size_t frag_len;
+	unsigned int frag_frame_count;
+};
+
+static void lhdc_v5_dec_state_free(struct lhdc_v5_dec_state * st) {
+	if (st->dec != NULL)
+		lhdc_dec_deinit(st->dec);
+	free(st->workspace);
+	st->dec = NULL;
+	st->workspace = NULL;
+}
+
+/* The A2DP media payload header used for vendor codecs: four bits of frame
+ * count and the three fragment flags (see AOSP media_payload_header). */
+static void lhdc_v5_parse_media_header(uint8_t b,
+		bool * fragmented, bool * first, bool * last, unsigned int * frames) {
+	*frames = b & 0x0f;
+	*last = (b >> 4) & 1;
+	*first = (b >> 5) & 1;
+	*fragmented = (b >> 6) & 1;
+}
+
+void *a2dp_lhdc_v5_dec_thread(struct ba_transport_pcm * t_pcm) {
+
+	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL);
+	pthread_cleanup_push(PTHREAD_CLEANUP(ba_transport_pcm_thread_cleanup), t_pcm);
+
+	struct ba_transport * t = t_pcm->t;
+	struct io_poll io = { .timeout = -1 };
+
+	const size_t sample_size = BA_TRANSPORT_PCM_FORMAT_BYTES(t_pcm->format);
+	const unsigned int channels = t_pcm->channels;
+	const unsigned int rate = t_pcm->rate;
+
+	const a2dp_lhdc_v5_t * conf = &t->media.a2dp.configuration.lhdc_v5;
+
+	lhdc_dec_config_t cfg = {
+		.sample_rate = rate,
+		.bit_depth = (conf->bit_fmt & LHDC_V5_BIT_FMT_16) ?
+			LHDC_DEC_BITDEPTH_16 : LHDC_DEC_BITDEPTH_24,
+		.frame_duration = LHDC_DEC_FRAME_5MS,
+		.channels = channels,
+		.max_frame_bytes = 2048,
+		.lossless_enable = 0,
+	};
+
+	struct lhdc_v5_dec_state st = { 0 };
+	const size_t workspace_size = lhdc_dec_get_workspace_size(rate, cfg.frame_duration);
+	if ((st.workspace = calloc(1, workspace_size)) == NULL) {
+		error("Couldn't allocate LHDC v5 workspace: %s", strerror(errno));
+		goto fail_open;
+	}
+	if ((st.dec = lhdc_dec_init(st.workspace, &cfg)) == NULL) {
+		error("Couldn't initialise LHDC v5 decoder");
+		free(st.workspace);
+		goto fail_open;
+	}
+
+	pthread_cleanup_push(PTHREAD_CLEANUP(lhdc_v5_dec_state_free), &st);
+
+	ffb_t bt = { 0 };
+	ffb_t pcm = { 0 };
+	pthread_cleanup_push(PTHREAD_CLEANUP(ffb_free), &bt);
+	pthread_cleanup_push(PTHREAD_CLEANUP(ffb_free), &pcm);
+
+	if (ffb_init_int32_t(&pcm, LHDC_V5_MAX_PCM_FRAMES * channels) == -1 ||
+			ffb_init_uint8_t(&bt, t->mtu_read) == -1) {
+		error("Couldn't create data buffers: %s", strerror(errno));
+		goto fail_ffb;
+	}
+
+	struct rtp_state rtp = { .synced = false };
+	rtp_state_init(&rtp, rate, rate);
+
+	unsigned long packets = 0;
+	unsigned long frames = 0;
+
+	debug_transport_pcm_thread_loop(t_pcm, "START");
+	for (ba_transport_pcm_state_set_running(t_pcm);;) {
+
+		ffb_rewind(&bt);
+		ssize_t len;
+		if ((len = io_poll_and_read_bt(&io, t_pcm, &bt)) <= 0) {
+			if (len == -1)
+				error("BT poll and read error: %s", strerror(errno));
+			goto fail;
+		}
+
+		const rtp_header_t * rtp_header = bt.data;
+		const uint8_t * payload = rtp_a2dp_get_payload(rtp_header);
+		if (payload == NULL)
+			continue;
+
+		int missing_rtp_frames = 0;
+		rtp_state_sync_stream(&rtp, rtp_header, &missing_rtp_frames, NULL);
+		if (!ba_transport_pcm_is_active(t_pcm)) {
+			rtp.synced = false;
+			continue;
+		}
+
+		const size_t payload_len = (size_t)len - (payload - (const uint8_t *)bt.data);
+		if (payload_len < 2)
+			continue;
+
+		bool fragmented, first, last;
+		unsigned int frame_count;
+		lhdc_v5_parse_media_header(payload[0], &fragmented, &first, &last, &frame_count);
+
+		/* One marker byte follows the media header; frames start after it. */
+		const uint8_t * stream = payload + 2;
+		size_t stream_len = payload_len - 2;
+
+		if (fragmented) {
+			if (first)
+				st.frag_len = 0;
+			else if (frame_count + 1 != st.frag_frame_count ||
+					(frame_count == 1 && !last)) {
+				st.frag_frame_count = 0;
+				st.frag_len = 0;
+				continue;
+			}
+			st.frag_frame_count = frame_count;
+			if (st.frag_len + stream_len <= sizeof(st.frag)) {
+				memcpy(st.frag + st.frag_len, stream, stream_len);
+				st.frag_len += stream_len;
+			}
+			if (!last)
+				continue;
+			stream = st.frag;
+			stream_len = st.frag_len;
+			st.frag_frame_count = 0;
+			st.frag_len = 0;
+		}
+
+		packets++;
+		/* The stream starts with one marker byte, then [u16 LE length][payload]
+		 * per frame; the decoder walks it and reports how much it consumed. */
+		size_t off = stream_len >= 1 ? 1 : 0;
+		while (off + 2 <= stream_len) {
+			size_t consumed = 0;
+			uint32_t generated = 0;
+			lhdc_dec_frame_info_t info;
+			const lhdc_dec_ret_t rv = lhdc_dec_decode_frame(st.dec,
+					stream + off, stream_len - off, pcm.data,
+					LHDC_V5_MAX_PCM_FRAMES, &consumed, &generated, &info);
+			if (rv != LHDC_DEC_OK || consumed == 0) {
+				debug("LHDC v5 decode: %s", lhdc_dec_strerror(rv));
+				break;
+			}
+			if (generated == 0 || info.channels == 0) {
+				off += consumed;
+				continue;
+			}
+			/* Convert in place to the int32 samples bluealsa expects. Both
+			 * conversions run backwards so the source is never overwritten. */
+			const size_t samples = (size_t)generated * info.channels;
+			if (info.bit_depth == 16) {
+				const int16_t * s = (const int16_t *)pcm.data;
+				for (size_t i = samples; i-- > 0;)
+					((int32_t *)pcm.data)[i] = (int32_t)s[i] << 16;
+			}
+			else if (info.bit_depth == 24) {
+				const uint8_t * b = (const uint8_t *)pcm.data;
+				for (size_t i = samples; i-- > 0;) {
+					const uint32_t v = (uint32_t)b[i * 3] |
+						((uint32_t)b[i * 3 + 1] << 8) |
+						((uint32_t)b[i * 3 + 2] << 16);
+					((int32_t *)pcm.data)[i] = (int32_t)(v << 8);
+				}
+			}
+			(void)sample_size;
+			io_pcm_scale(t_pcm, pcm.data, samples);
+			if (io_pcm_write(t_pcm, pcm.data, samples) == -1)
+				error("PCM write error: %s", strerror(errno));
+			rtp_state_update(&rtp, samples / channels);
+			frames++;
+			off += consumed;
+		}
+	}
+
+fail:
+	debug_transport_pcm_thread_loop(t_pcm, "EXIT");
+	info("LHDC v5: %lu packets, %lu frames decoded", packets, frames);
+fail_ffb:
+	pthread_cleanup_pop(1);
+	pthread_cleanup_pop(1);
+	pthread_cleanup_pop(1);
+fail_open:
+	pthread_cleanup_pop(1);
+	return NULL;
+}
+
+#endif /* HAVE_LHDC_V5_DECODE */
+
 static error_code_t a2dp_lhdc_v2_configuration_select(
 		const struct a2dp_sep *sep,
 		void *capabilities) {
@@ -596,12 +825,12 @@ static error_code_t a2dp_lhdc_v5_configuration_select(
 	/* Narrow capabilities to values supported by BlueALSA. */
 	a2dp_lhdc_v5_caps_intersect(caps, &sep->config.capabilities);
 
-	if (caps->bit_depth & LHDC_BIT_DEPTH_24)
-		caps->bit_depth = LHDC_BIT_DEPTH_24;
-	else if (caps->bit_depth & LHDC_BIT_DEPTH_16)
-		caps->bit_depth = LHDC_BIT_DEPTH_16;
+	if (caps->bit_fmt & LHDC_V5_BIT_FMT_24)
+		caps->bit_fmt = LHDC_V5_BIT_FMT_24;
+	else if (caps->bit_fmt & LHDC_V5_BIT_FMT_16)
+		caps->bit_fmt = LHDC_V5_BIT_FMT_16;
 	else {
-		error("LHDC: No supported bit depths: %#x", saved.bit_depth);
+		error("LHDC v5: No supported bit formats: %#x", saved.bit_fmt);
 		return ERROR_CODE_A2DP_UNSUPPORTED_BIT_DEPTH;
 	}
 
@@ -610,7 +839,7 @@ static error_code_t a2dp_lhdc_v5_configuration_select(
 				a2dp_bit_mapping_foreach_get_best_sample_rate, &sampling_freq) == ERROR_CODE_OK)
 		caps->sampling_freq = sampling_freq;
 	else {
-		error("LHDC: No supported sample rates: %#x", saved.sampling_freq);
+		error("LHDC v5: No supported sample rates: %#x", saved.sampling_freq);
 		return ERROR_CODE_A2DP_UNSUPPORTED_SAMPLE_RATE;
 	}
 
@@ -663,8 +892,8 @@ static error_code_t a2dp_lhdc_v5_configuration_check(
 	/* Validate configuration against BlueALSA capabilities. */
 	a2dp_lhdc_v5_caps_intersect(&conf_v, &sep->config.capabilities);
 
-	if (a2dp_bit_mapping_lookup(a2dp_lhdc_rates, conf_v.sampling_freq) == -1) {
-		debug("LHDC: Invalid sample rate: %#x", conf->sampling_freq);
+	if (a2dp_bit_mapping_lookup(a2dp_lhdc_v5_rates, conf_v.sampling_freq) == -1) {
+		debug("LHDC v5: Invalid sample rate: %#x", conf->sampling_freq);
 		return ERROR_CODE_A2DP_INVALID_SAMPLE_RATE;
 	}
 
@@ -686,7 +915,7 @@ static error_code_t a2dp_lhdc_transport_init(struct ba_transport * t) {
 			return ERROR_CODE_A2DP_UNSUPPORTED_SAMPLE_RATE;
 		break;
 	case A2DP_CODEC_VENDOR_ID(LHDC_V5_VENDOR_ID, LHDC_V5_CODEC_ID):
-		if ((rate_i = a2dp_bit_mapping_lookup(a2dp_lhdc_rates,
+		if ((rate_i = a2dp_bit_mapping_lookup(a2dp_lhdc_v5_rates,
 						t->media.a2dp.configuration.lhdc_v5.sampling_freq)) == -1)
 			return ERROR_CODE_A2DP_UNSUPPORTED_SAMPLE_RATE;
 		break;
@@ -854,15 +1083,19 @@ struct a2dp_sep a2dp_lhdc_v5_source = {
 		.capabilities.lhdc_v5 = {
 			.info = A2DP_VENDOR_INFO_INIT(LHDC_V5_VENDOR_ID, LHDC_V5_CODEC_ID),
 			.sampling_freq =
-				LHDC_SAMPLING_FREQ_44100 |
-				LHDC_SAMPLING_FREQ_48000 |
-				LHDC_SAMPLING_FREQ_96000,
-			.bit_depth =
-				LHDC_BIT_DEPTH_16 |
-				LHDC_BIT_DEPTH_24,
-			.min_bitrate = 0,
-			.max_bitrate = LHDC_MAX_BITRATE_900K,
-			.version = LHDC_VER3,
+				LHDC_V5_SAMPLING_FREQ_44100 |
+				LHDC_V5_SAMPLING_FREQ_48000 |
+				LHDC_V5_SAMPLING_FREQ_96000,
+			.channel_mode = LHDC_V5_CHANNEL_MODE_STEREO,
+			.bit_fmt =
+				LHDC_V5_BIT_FMT_16 |
+				LHDC_V5_BIT_FMT_24,
+			.bit_rate =
+				LHDC_V5_MAX_BITRATE_900K |
+				LHDC_V5_MIN_BITRATE_64K,
+			.version =
+				LHDC_V5_VERSION_1 |
+				LHDC_V5_FRAME_LEN_5MS,
 		},
 	},
 	.init = a2dp_lhdc_source_init,
@@ -882,15 +1115,19 @@ struct a2dp_sep a2dp_lhdc_v5_sink = {
 		.capabilities.lhdc_v5 = {
 			.info = A2DP_VENDOR_INFO_INIT(LHDC_V5_VENDOR_ID, LHDC_V5_CODEC_ID),
 			.sampling_freq =
-				LHDC_SAMPLING_FREQ_44100 |
-				LHDC_SAMPLING_FREQ_48000 |
-				LHDC_SAMPLING_FREQ_96000,
-			.bit_depth =
-				LHDC_BIT_DEPTH_16 |
-				LHDC_BIT_DEPTH_24,
-			.min_bitrate = 0,
-			.max_bitrate = LHDC_MAX_BITRATE_900K,
-			.version = LHDC_VER3,
+				LHDC_V5_SAMPLING_FREQ_44100 |
+				LHDC_V5_SAMPLING_FREQ_48000 |
+				LHDC_V5_SAMPLING_FREQ_96000,
+			.channel_mode = LHDC_V5_CHANNEL_MODE_STEREO,
+			.bit_fmt =
+				LHDC_V5_BIT_FMT_16 |
+				LHDC_V5_BIT_FMT_24,
+			.bit_rate =
+				LHDC_V5_MAX_BITRATE_900K |
+				LHDC_V5_MIN_BITRATE_64K,
+			.version =
+				LHDC_V5_VERSION_1 |
+				LHDC_V5_FRAME_LEN_5MS,
 		},
 	},
 	.configuration_select = a2dp_lhdc_v5_configuration_select,

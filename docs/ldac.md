@@ -325,3 +325,29 @@ Summary of the real state:
 | LHDC v5 sink in PipeWire | encode only |
 | LHDC v5 on the phone | yes (user confirmed) |
 | btbridge with LHDC | untested, unreachable until a sink exists |
+
+## The advertised LHDC v5 capabilities are byte-correct (2026-12-12, late)
+
+Captured the real AVDTP exchange with a preload shim on bluetoothd (`tools/hcidump`). The phone
+sends `GET_ALL_CAPABILITIES` for all eight SEPs, and BlueZ answers with:
+
+```
+07 0f 00 ff | 3a 05 00 00 35 4c | 34 02 06 30 11 00 00
+type 7 len 15 | vendor 0x053A, codec 0x4C35 | caps
+```
+
+Caps decoded against the AOSP reference: `34` = 96k|48k|44.1k, `02` = stereo, `06` = 24|16 bit,
+`30` = max 900k / min 64k, `11` = version 1 with 5 ms frames, then features and reserved. That is
+exactly `a2dp_vendor_lhdcv5_build_codec_caps()` - 15-byte capability, 13-byte codec info.
+
+So the advertisement is right, the phone asks for it, and the phone still lists only SBC and LDAC.
+Whatever remains is on the phone's side of the negotiation, not in what this unit sends.
+
+Tools left behind for the next attempt:
+
+* `tools/hcidump/hcidump.c` - preload shim for bluetoothd that dumps any HCI/L2CAP write containing
+  the LHDC codec id. Note that bluetoothd writes to a raw HCI socket **without** the H4 type byte,
+  so filtering on `0x02` silently drops everything.
+* `tools/lhdc-sink/ref/` - the bluealsa sources that were patched, plus `bluetooth-a2dp.h` with the
+  corrected byte-aligned `a2dp_lhdc_v5_t`.
+* `docs/lhdc-sink-design.md` - the decoder API, the frame framing and the patch plan.
