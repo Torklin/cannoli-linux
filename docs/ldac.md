@@ -203,3 +203,25 @@ has the same shape: the codec is there, the decoder library is not.
 
 So the honest ceiling for this unit today is **aptX HD**, and everything above it needs someone to
 port a decoder library before BlueZ even enters the picture.
+
+## The full stack works and LDAC still carries nothing (2026-12-12, final)
+
+Everything that could be wrong above the bridge was fixed and the measurement did not move:
+
+* **BlueZ master** (with the unreleased December 9 fix) - endpoint registered, no `InvalidArgs`.
+* **bluez-alsa 5.0.0** built with `-D_HAVE_LDAC_DECODE`, so `a2dp-sink: SBC, LDAC` - the codec the
+  released packages do not offer.
+* **libldacBT_dec.so.2** built from `open-vela/external_libldac` with
+  `-D_32BIT_FIXED_POINT -D_DECODE_ONLY`, compiling `ldaclib.c` + `ldacBT.c` the way its own
+  `gcc/libldacBT.mk` does (the other sources are included by `ldaclib.c`; compiling them separately
+  is why the first attempts failed).
+* `ldacBT-dec.pc`, `ldacBT-enc.pc`, `ldacBT-abr.pc` written by hand, because bluealsa probes those
+  three pkg-config names and Alpine ships none of them.
+
+With that stack the phone negotiates LDAC (`Configuration: 2d 01 00 00 aa 00 04 01`), bluealsa's
+log stays **completely empty** - configuration accepted, no error - and the ACL counter still moves
+by 2 packets in five seconds instead of hundreds.
+
+That closes it: the loss is in `btbridge` or below, in how it carries Sony's A2DP stream. No
+userspace version of BlueZ or bluealsa can fix that. Either the bridge gets sources and a fix, or
+LDAC and LHDC stay off this unit. aptX HD remains the ceiling, and it works.
