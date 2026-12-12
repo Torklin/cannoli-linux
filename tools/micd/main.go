@@ -1069,18 +1069,23 @@ func writeLevel(n int) {
 // here created its control on every PCM open and started from almost nothing, so playback was
 // inaudible after a reboot no matter what had been set earlier.
 func setVolume(level int) {
-	// Speaker Volume is a dB scale: 201 is 0 dB and every step is half a decibel, so a linear
-	// map from the thirty steps lands at minus fifty decibels in the middle. The curve puts
-	// the middle near minus seventeen and the top at zero.
-	if level < 0 {
-		level = 0
+	// Two controls matter here. numid 74 is the codec's digital attenuator: turning it down
+	// throws away resolution and dynamics, which is what made music sound flat. numid 75 is the
+	// MAX98396 amplifier's own gain, and that is where volume belongs. The digital stage stays
+	// at 0 dB and only the amplifier moves; level zero mutes the digital stage.
+	if level <= 0 {
+		exec.Command("amixer", "-c", "0", "cset", "numid=74", "0").Run()
+		return
 	}
 	if level > 30 {
 		level = 30
 	}
-	off := 30 - level
-	raw := 201 - off*off*15/100
-	exec.Command("amixer", "-c", "0", "cset", "numid=74", strconv.Itoa(raw)).Run()
+	amp := level * 20 / 30
+	if amp < 1 {
+		amp = 1
+	}
+	exec.Command("amixer", "-c", "0", "cset", "numid=74", "201").Run()
+	exec.Command("amixer", "-c", "0", "cset", "numid=75", strconv.Itoa(amp)).Run()
 }
 
 // playBeep is the sound the stock unit makes while it changes volume: the same tone at the
