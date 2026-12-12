@@ -75,3 +75,19 @@ What this leaves: the phone believes it is streaming while the relay does not de
 points at the A2DP stream setup over L2CAP rather than at the media path. The next measurement
 should be the same counter during aptX HD playback, recorded side by side, and then packet
 counts inside `btbridge` if its sources can be obtained.
+
+## The counter, three codecs side by side (2026-12-12)
+
+`hciconfig hci0` counts ACL packets, not bytes. Sampled on the same unit, same phone, same
+bridge:
+
+```
+aptX      576 packets / 4 s     music plays
+AAC       215 packets / 5 s     music plays
+LDAC        0 packets / 5 s     silence, transport "active"
+```
+
+So the bridge carries standard codecs and aptX without trouble, and LDAC produces no packets at
+all while the transport claims to be running. That makes LHDC, another vendor codec with its own
+AVDTP framing, a poor bet: it would go through the same path that drops Sony's packets. Opus was
+the one standardised candidate left and this phone does not offer it over A2DP.
