@@ -506,3 +506,22 @@ Android 17 custom ROMs.
 Practical expectation: even at 900 kbit/s the gain over SBC (~328 kbit/s) is small on a single small
 mono driver. The measurement is still worth doing, because it separates "the phone is conservative"
 from "the bridge cannot carry it".
+
+## The bitrate stays at 400 kbps (final, 2026-12-13)
+
+Tried the phone-side route as well: Codecobo installed, LHDC quality set to 900 kbps, Bluetooth
+toggled, device re-paired. The stream is unchanged - the frame header stays `7d 04` (a 250 byte
+frame), 100 packets per second, about 410 kbit/s. At 900 kbps a 5 ms frame would be 562 bytes.
+
+So the phone's stack keeps its ABR target at 400 kbps. The app cannot change it: the hidden A2DP
+codec API needs privileges, and Shizuku - which would supply them without root - could not be
+started in this session (its `start.sh` is generated only through an in-app flow that a plain adb
+session does not reach).
+
+Worth noting for anyone who repeats this: **the link is not the limit here.** A 562 byte frame plus
+headers is 576 bytes, well inside the 672 byte A2DP MTU, so the sink could carry 900 kbps. The unit
+advertises max 900k correctly (`0x36` = 16|24 bit, max 900k, min 64k). Everything above 400 kbps is
+a decision made on the phone.
+
+Decision: LHDC v5 is implemented and proven on the unit; the remaining gap is on the phone side and
+would need root/Shizuku or a patched ROM. Not worth pursuing further for a single mono driver.
