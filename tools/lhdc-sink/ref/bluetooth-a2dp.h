@@ -680,43 +680,52 @@ typedef struct a2dp_lhdc_v3 {
 #endif
 } __attribute__ ((packed)) a2dp_lhdc_v3_t;
 
-/* LHDC v5 codec information, byte-aligned the way AOSP builds it
- * (a2dp_vendor_lhdcv5_build_codec_caps): six bytes of vendor info, then
- * sampling frequency mask, channel mode, bit format, bit rates, version and
- * frame length, features, reserved - 13 bytes in total. bluealsa used to pack
- * these as bit fields without the channel mode byte, which no phone accepts. */
-#define LHDC_V5_SAMPLING_FREQ_192000    (1 << 0)
-#define LHDC_V5_SAMPLING_FREQ_96000     (1 << 2)
-#define LHDC_V5_SAMPLING_FREQ_48000     (1 << 4)
-#define LHDC_V5_SAMPLING_FREQ_44100     (1 << 5)
+/* LHDC v5 codec information, exactly as AOSP parses it in
+ * A2DP_ParseInfoLhdcV5() (system/stack/a2dp/a2dp_vendor_lhdcv5.cc):
+ *
+ *   P0-P3  vendor id (4 bytes, little endian)
+ *   P4-P5  codec id  (2 bytes, little endian)
+ *   P6     sampling frequency mask (0x35)
+ *   P7     bits per sample (0x07) | max bitrate (0x30) | min bitrate (0xC0)
+ *   P8     version (0x0F) | frame length type (0x10)
+ *   P9     features
+ *   P10-12 reserved, so the whole codec info is 13 bytes.
+ *
+ * There is no channel mode byte: LHDC v5 is always stereo. bluealsa's original
+ * struct had one, which shifted every following field by a byte and made the
+ * phone reject the endpoint as an invalid configuration. */
+#define LHDC_V5_SAMPLING_FREQ_44100     0x20
+#define LHDC_V5_SAMPLING_FREQ_48000     0x10
+#define LHDC_V5_SAMPLING_FREQ_96000     0x04
+#define LHDC_V5_SAMPLING_FREQ_192000    0x01
 
-#define LHDC_V5_CHANNEL_MODE_MONO       0x01
-#define LHDC_V5_CHANNEL_MODE_STEREO     0x02
+#define LHDC_V5_BIT_FMT_MASK            0x07
+#define LHDC_V5_BIT_FMT_16              0x04
+#define LHDC_V5_BIT_FMT_24              0x02
+#define LHDC_V5_BIT_FMT_32              0x01
 
-#define LHDC_V5_BIT_FMT_32              (1 << 0)
-#define LHDC_V5_BIT_FMT_24              (1 << 1)
-#define LHDC_V5_BIT_FMT_16              (1 << 2)
-
+#define LHDC_V5_MAX_BITRATE_MASK        0x30
 #define LHDC_V5_MAX_BITRATE_1000K       0x00
 #define LHDC_V5_MAX_BITRATE_900K        0x30
 #define LHDC_V5_MAX_BITRATE_500K        0x20
 #define LHDC_V5_MAX_BITRATE_400K        0x10
 
+#define LHDC_V5_MIN_BITRATE_MASK        0xC0
 #define LHDC_V5_MIN_BITRATE_64K         0x00
 #define LHDC_V5_MIN_BITRATE_160K        0x40
 #define LHDC_V5_MIN_BITRATE_256K        0x80
 #define LHDC_V5_MIN_BITRATE_400K        0xC0
 
+#define LHDC_V5_VERSION_MASK            0x0F
 #define LHDC_V5_VERSION_1               0x01
+#define LHDC_V5_FRAME_LEN_MASK          0x10
 #define LHDC_V5_FRAME_LEN_5MS           0x10
 
 typedef struct a2dp_lhdc_v5 {
 	a2dp_vendor_info_t info;
 	uint8_t sampling_freq;
-	uint8_t channel_mode;
-	uint8_t bit_fmt;
-	uint8_t bit_rate;    /* max bitrate in bits 4-5, min bitrate in bits 6-7 */
-	uint8_t version;     /* version in bits 0-3, 5 ms frame flag in bit 4 */
+	uint8_t bit_fmt_bitrate;   /* bits 0-2 format, 4-5 max, 6-7 min bitrate */
+	uint8_t version_frame;     /* bits 0-3 version, bit 4 frame length */
 	uint8_t features;
 	uint8_t reserved;
 } __attribute__ ((packed)) a2dp_lhdc_v5_t;

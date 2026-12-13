@@ -595,7 +595,7 @@ void *a2dp_lhdc_v5_dec_thread(struct ba_transport_pcm * t_pcm) {
 
 	lhdc_dec_config_t cfg = {
 		.sample_rate = rate,
-		.bit_depth = (conf->bit_fmt & LHDC_V5_BIT_FMT_16) ?
+		.bit_depth = ((conf->bit_fmt_bitrate & LHDC_V5_BIT_FMT_MASK) & LHDC_V5_BIT_FMT_16) ?
 			LHDC_DEC_BITDEPTH_16 : LHDC_DEC_BITDEPTH_24,
 		.frame_duration = LHDC_DEC_FRAME_5MS,
 		.channels = channels,
@@ -665,6 +665,15 @@ void *a2dp_lhdc_v5_dec_thread(struct ba_transport_pcm * t_pcm) {
 		unsigned int frame_count;
 		lhdc_v5_parse_media_header(payload[0], &fragmented, &first, &last, &frame_count);
 
+		if (packets < 3) {
+			char hex[3 * 24 + 1];
+			for (size_t i = 0; i < 24 && i < payload_len; i++)
+				sprintf(hex + i * 3, "%02x ", payload[i]);
+			hex[3 * (payload_len < 24 ? payload_len : 24)] = 0;
+			info("LHDC v5 packet %lu len=%zu hdr0=%02x frag=%d first=%d last=%d fc=%u: %s",
+					packets, payload_len, payload[0], fragmented, first, last, frame_count, hex);
+		}
+
 		/* One marker byte follows the media header; frames start after it. */
 		const uint8_t * stream = payload + 2;
 		size_t stream_len = payload_len - 2;
@@ -692,9 +701,10 @@ void *a2dp_lhdc_v5_dec_thread(struct ba_transport_pcm * t_pcm) {
 		}
 
 		packets++;
-		/* The stream starts with one marker byte, then [u16 LE length][payload]
-		 * per frame; the decoder walks it and reports how much it consumed. */
-		size_t off = stream_len >= 1 ? 1 : 0;
+		/* `stream` already points past the LHDC media header and its sequence
+		 * byte, so the first frame header [u16 LE length] comes first - adding
+		 * another skip here eats a byte of it and every frame is rejected. */
+		size_t off = 0;
 		while (off + 2 <= stream_len) {
 			size_t consumed = 0;
 			uint32_t generated = 0;
@@ -732,6 +742,9 @@ void *a2dp_lhdc_v5_dec_thread(struct ba_transport_pcm * t_pcm) {
 			if (io_pcm_write(t_pcm, pcm.data, samples) == -1)
 				error("PCM write error: %s", strerror(errno));
 			rtp_state_update(&rtp, samples / channels);
+			if ((frames % 500) == 0)
+				info("LHDC v5 frame: gen=%u ch=%u bd=%u sr=%u dur=%u", generated,
+						info.channels, info.bit_depth, info.sample_rate, info.frame_duration_ms);
 			frames++;
 			off += consumed;
 		}
@@ -825,12 +838,13 @@ static error_code_t a2dp_lhdc_v5_configuration_select(
 	/* Narrow capabilities to values supported by BlueALSA. */
 	a2dp_lhdc_v5_caps_intersect(caps, &sep->config.capabilities);
 
-	if (caps->bit_fmt & LHDC_V5_BIT_FMT_24)
-		caps->bit_fmt = LHDC_V5_BIT_FMT_24;
-	else if (caps->bit_fmt & LHDC_V5_BIT_FMT_16)
-		caps->bit_fmt = LHDC_V5_BIT_FMT_16;
+	const uint8_t bit_fmt = caps->bit_fmt_bitrate & LHDC_V5_BIT_FMT_MASK;
+	if (bit_fmt & LHDC_V5_BIT_FMT_24)
+		caps->bit_fmt_bitrate = (caps->bit_fmt_bitrate & ~LHDC_V5_BIT_FMT_MASK) | LHDC_V5_BIT_FMT_24;
+	else if (bit_fmt & LHDC_V5_BIT_FMT_16)
+		caps->bit_fmt_bitrate = (caps->bit_fmt_bitrate & ~LHDC_V5_BIT_FMT_MASK) | LHDC_V5_BIT_FMT_16;
 	else {
-		error("LHDC v5: No supported bit formats: %#x", saved.bit_fmt);
+		error("LHDC v5: No supported bit formats: %#x", saved.bit_fmt_bitrate & LHDC_V5_BIT_FMT_MASK);
 		return ERROR_CODE_A2DP_UNSUPPORTED_BIT_DEPTH;
 	}
 
@@ -1086,14 +1100,12 @@ struct a2dp_sep a2dp_lhdc_v5_source = {
 				LHDC_V5_SAMPLING_FREQ_44100 |
 				LHDC_V5_SAMPLING_FREQ_48000 |
 				LHDC_V5_SAMPLING_FREQ_96000,
-			.channel_mode = LHDC_V5_CHANNEL_MODE_STEREO,
-			.bit_fmt =
+			.bit_fmt_bitrate =
 				LHDC_V5_BIT_FMT_16 |
-				LHDC_V5_BIT_FMT_24,
-			.bit_rate =
+				LHDC_V5_BIT_FMT_24 |
 				LHDC_V5_MAX_BITRATE_900K |
 				LHDC_V5_MIN_BITRATE_64K,
-			.version =
+			.version_frame =
 				LHDC_V5_VERSION_1 |
 				LHDC_V5_FRAME_LEN_5MS,
 		},
@@ -1118,14 +1130,12 @@ struct a2dp_sep a2dp_lhdc_v5_sink = {
 				LHDC_V5_SAMPLING_FREQ_44100 |
 				LHDC_V5_SAMPLING_FREQ_48000 |
 				LHDC_V5_SAMPLING_FREQ_96000,
-			.channel_mode = LHDC_V5_CHANNEL_MODE_STEREO,
-			.bit_fmt =
+			.bit_fmt_bitrate =
 				LHDC_V5_BIT_FMT_16 |
-				LHDC_V5_BIT_FMT_24,
-			.bit_rate =
+				LHDC_V5_BIT_FMT_24 |
 				LHDC_V5_MAX_BITRATE_900K |
 				LHDC_V5_MIN_BITRATE_64K,
-			.version =
+			.version_frame =
 				LHDC_V5_VERSION_1 |
 				LHDC_V5_FRAME_LEN_5MS,
 		},

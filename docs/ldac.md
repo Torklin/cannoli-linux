@@ -396,3 +396,62 @@ is a sender. A Xiaomi/Redmi/POCO device (LHDC is standard there) would settle it
 if LHDC appears and plays, the sink works; the decoder log then shows packets and frames.
 
 Until such a device is available, LHDC stays implemented but untested end to end.
+
+## LHDC v5 works end to end (2026-12-13)
+
+Confirmed on the unit with a Pixel 4a on LineageOS 24 (Android 17):
+
+```
+Transport codec: LHDC-v5, 48000 Hz, 2 channels
+Decoder:         gen=240 ch=2 bd=32 sr=48000 dur=5   (frames flowing)
+CONCEAL frames:  0
+ACL packets:     29118 -> 29441 in 3 s (~108/s)
+```
+
+Three separate faults had to be fixed to get here. All three are now known:
+
+### 1. The capability blob had the wrong layout and the wrong length
+
+`A2DP_ParseInfoLhdcV5()` in AOSP (`system/stack/a2dp/a2dp_vendor_lhdcv5.cc`) parses:
+
+```
+P0-P3 vendor id (LE)   P4-P5 codec id (LE)
+P6    sampling frequency (mask 0x35)
+P7    bits per sample (0x07) | max bitrate (0x30) | min bitrate (0xC0)
+P8    version (0x0F) | frame length type (0x10)
+P9    features
+```
+
+and requires `losc == A2DP_LHDCV5_CODEC_LEN`, which is **13** - the count includes the LOSC, media type and codec type bytes, so the capability payload after the two type bytes must be **11 bytes** (6 vendor info + 5). bluealsa's original struct had a channel mode byte that does not exist for v5, plus three reserved bytes, giving losc 15. The phone said so itself: `A2DP_ParseInfoLhdcV5: wrong length 15`. After fixing both, both test phones immediately listed LHDC.
+
+### 2. The frame stream was skipped by one byte
+
+A captured payload:
+
+```
+08 | 00 | 7d 04 | 43 e9 ...
+     ^    ^
+     |    frame header: 0x047d -> low 10 bits = 125 -> 250 byte frame
+     sequence byte
+```
+
+`stream = payload + 2` already lands on the first frame header; the reference integration's extra `off = 1` applies only when the media header has not been consumed. Skipping it made the decoder chew on `04 ...`, which produced `LHDCV5_DEC: CONCEAL ... clipframes=1` and audible garbage. With `off = 0` the conceal count went to zero and the audio became correct.
+
+### 3. The audio path needed bluealsa 5.0's own players
+
+bluealsa 4.3.1's ALSA plugin cannot talk to bluealsad 5.0: `Incorrect variant for 'Volume': a != q`. Use `utils/aplay/bluealsa-aplay` from the same build instead:
+
+```sh
+bluealsa-aplay --pcm=speaker
+```
+
+### Deployment that worked
+
+```
+/tmp/lhdcdeploy/bluealsad        # patched, --all-codecs
+/tmp/lhdcdeploy/bluealsa-aplay   # from the same build
+LD_LIBRARY_PATH=/tmp/lhdcdeploy
+chroot /tmp/btz/root bluetoothd  # BlueZ master, carries vendor SEPs
+```
+
+Everything lives in `/tmp` and disappears on reboot; installing it into the image is the next step.
