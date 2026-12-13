@@ -550,3 +550,30 @@ above it - BlueZ, bluealsa, the codec, the phone - can raise the ceiling.
 
 Practical consequence: on this unit LHDC v5 runs at ~400 kbit/s and sounds roughly like SBC. That is
 the hardware's limit, not a defect of the implementation.
+
+## Replacing btbridge: how far it got (2026-12-13)
+
+The plan was to replace the closed relay with our own (tools/stpbridge/stpbridge.c): create the
+vhci device, set the controller address, then pump H4 both ways with 64 KB buffers.
+
+What was learned:
+
+* btbridge is "TECHO5's cmd/btbridge" - the sibling project `HuskerMinion/techo5-dot` names it in
+  its payload builder, and that repo carries the MIT `cmd/wmtup` that brings the MediaTek combo chip
+  up (SET_PATCH_NAME, SET_STP_MODE, the srh_patch handshake). So the chip bring-up is documented and
+  open, and a replacement is not black magic.
+* **But the vendor `hci_vhci` does not accept ioctls at all.** A brute force over every ioctl
+  direction, every type byte 0x00-0xFF, every number 0-127 and sizes 4 and 8 returned `ENOTTY` for
+  all of them. The module is loaded (`/proc/misc`: `137 vhci`, kernel 5.4.86-ab0013323246848) and
+  `/dev/vhci` opens fine, yet nothing matches - so this kernel's hci_vhci creates devices some other
+  way, and btbridge knows how.
+
+That is the wall. A replacement relay needs that mechanism first, which means reverse engineering the
+vendor module (or its source drop), i.e. a kernel-level project rather than an afternoon.
+
+Worth recording alongside: btbridge itself sat at roughly zero CPU while streaming, so it is not
+obviously the bottleneck either - the ~400 kbit/s LHDC ceiling may well be the chip, the SDIO link or
+the radio, in which case a rewritten relay would change nothing.
+
+The unit was restored to the stock chain afterwards (btbridge, bluetoothd 5.86, bluealsad --all-codecs,
+bluealsa-aplay --volume=software), and plays again.
