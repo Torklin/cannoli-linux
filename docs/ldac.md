@@ -577,3 +577,36 @@ the radio, in which case a rewritten relay would change nothing.
 
 The unit was restored to the stock chain afterwards (btbridge, bluetoothd 5.86, bluealsad --all-codecs,
 bluealsa-aplay --volume=software), and plays again.
+
+## The bridge, patched and measured (2026-12-13, closing)
+
+The source turned up: btbridge is `cmd/btbridge` in [HuskerMinion/techo5](https://github.com/HuskerMinion/techo5)
+(`main.go`, `h4.go`, `read.go`). Two things in it explain a lot:
+
+* the vhci device is created by **writing the two bytes `ff 00`** to /dev/vhci, not by an ioctl - which
+  is why the earlier brute force over every ioctl returned ENOTTY, and why a from-scratch relay could
+  not bring the controller up;
+* the stp side is read **1024 bytes at a time**, and when the driver answers with nothing the loop
+  calls `wait()`, which is `select(2)` with a **50 ms** timeout (`read.go` explains the size: the
+  vendor driver refuses reads larger than its own BT_BUFFER_SIZE and logs every refusal).
+
+So the suspected ceiling was real and easy to attack. Two builds were made from that source and run on
+the unit:
+
+| build | change | packets / 10 s | phone |
+|---|---|---|---|
+| stock | - | ~1000 | ABR, 400 kbps, 1500-3800 dropped |
+| fast  | wait 50 ms -> 1 ms | ~1103 | ABR, 400 kbps, 1540 dropped |
+| fast2 | wait 100 us, read 2048 B | ~1048 | ABR, 400 kbps, 1403 dropped |
+
+**Nothing moved.** Halving the polling latency and doubling the read size changed the rate by a few
+percent and left the drop counter and ABR's 400 kbps target untouched. The userspace relay is
+therefore not the limit; the losses happen below it, in the vendor driver, the SDIO link or the radio,
+and ABR keeps the bitrate down because of them.
+
+Final answer for the whole bitrate question: on this unit the Bluetooth audio path settles at about
+400 kbit/s, no matter what runs above the chip or what the phone is told to do. LHDC v5 works, and it
+sounds about like SBC, because both end up at a similar rate. Getting past it needs different
+hardware, not different software.
+
+The stock btbridge was restored afterwards and the unit plays again.
