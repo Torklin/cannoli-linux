@@ -486,3 +486,23 @@ stream instead. That costs about one bit at half volume on a 32-bit stream, and 
 
 A phone that pairs but never connects shows up as `profiles/audio/a2dp.c:auth_cb() Access denied`.
 Marking it trusted fixes it: `bluetoothctl trust <MAC>`. Worth automating for whatever pairs next.
+
+## Why LHDC sits at ~400 kbps (2026-12-13)
+
+Measured on the unit while playing through LHDC v5: 100 ACL packets per second of ~506 bytes, so
+about **405 kbit/s**, and the figure does not change between 96 kHz and 48 kHz. That rules out the
+link: a rate-dependent limit would have moved with the sample rate.
+
+The ceiling is on the phone. LHDC is defined in tiers, and `LHDC-48K` (16 bit / 48 kHz) is specified
+at about 400 kbit/s - the lowest tier, not Hi-Res. AOSP's own codec class makes that the default:
+`A2dpCodecConfigLhdcV5::setCodecConfig()` starts at 48 kHz with **ABR (400 kbps)** even when the
+sink advertises 192 kHz and 1000 kbps, which ours does (max 900k in the capability blob).
+
+To go higher the phone has to be told to, with an app that reaches the hidden A2DP API - Codecobo
+(github.com/myuverr/codecobo) exposes exactly this, including probing which LHDC bitrates the
+sink accepts, and needs no root for the basic case. A Magisk module can also patch the stack on
+Android 17 custom ROMs.
+
+Practical expectation: even at 900 kbit/s the gain over SBC (~328 kbit/s) is small on a single small
+mono driver. The measurement is still worth doing, because it separates "the phone is conservative"
+from "the bridge cannot carry it".
