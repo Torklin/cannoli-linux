@@ -379,3 +379,20 @@ capabilities, verified over the air.
 Worth recording for whoever continues: the LDAC encoder error appears even though the phone's own
 headphones work with LDAC, so it is specific to this sink. The next thing to compare would be what a
 working sink does differently at the L2CAP/AVDTP level (MTU, delay reporting), not the codec caps.
+
+## Neither available phone can send LHDC (2026-12-13)
+
+Second phone tried, a Pixel running LineageOS: no LHDC at all. So both test devices are dead ends as
+senders:
+
+* Pixel 7, Android 17 `CP4A.261205.008.B2` - `LHDCV5: 5002` appears in the framework's
+  `codecConfigPriorities`, but `mCodecsSelectableCapabilities` for our sink lists only LDAC and SBC.
+  Both LHDC SEPs (v3 and v5) are queried and then dropped, with no log line at any level.
+* Pixel with LineageOS - the codec is absent entirely.
+
+The unit is ready and **unverified**: `a2dp-sink` advertises SBC, LDAC, LHDC v3 and LHDC v5, the v5
+capabilities are byte-identical to what AOSP builds, and a real decoder is linked in. What is missing
+is a sender. A Xiaomi/Redmi/POCO device (LHDC is standard there) would settle it in one connection:
+if LHDC appears and plays, the sink works; the decoder log then shows packets and frames.
+
+Until such a device is available, LHDC stays implemented but untested end to end.
