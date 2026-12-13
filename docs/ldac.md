@@ -455,3 +455,34 @@ chroot /tmp/btz/root bluetoothd  # BlueZ master, carries vendor SEPs
 ```
 
 Everything lives in `/tmp` and disappears on reboot; installing it into the image is the next step.
+
+## What went into the image (2026-12-13)
+
+The voice image now ships the patched Bluetooth audio stack, so none of it has to be started by
+hand:
+
+| file | what it is |
+|---|---|
+| `/usr/bin/bluealsad` | bluealsa 5.0, `--all-codecs`: SBC, AAC, aptX, aptX HD, LHDC v3, LHDC v5 (no LDAC) |
+| `/usr/bin/bluealsa-aplay` | player from the same build, `--pcm=speaker --volume=software` |
+| `/usr/lib/liblhdcv5dec_real.so` | the LHDC v5 decoder (WillyBilly06, built for armv7) |
+| `/usr/lib/liblhdcBT_dec_stub.so`, `liblhdcBT_enc_stub.so` | Savitech API stubs so bluealsa links |
+| `/usr/lib/libaptx.so` | libopenaptx 2.0 (arkq), the API bluealsa 5.0 expects |
+
+`/etc/bt-start.sh` starts `bluealsad` instead of the stock `bluealsa`, waits for bluetoothd before
+registering the pairing agent, and runs `bluealsa-aplay` instead of the old `btplay.sh` pipeline.
+LDAC is dropped on purpose: no phone here can encode it (the Pixel's encoder fails every frame), so
+advertising it only offered a codec that ends in silence.
+
+### Volume
+
+`bluealsa-aplay` cannot use the amplifier control: ALSA's simple-mixer layer does not expose
+`Amp Gain Volume` (numid 75), so the default mixer path fails with `Couldn't open ALSA mixer: No such
+device` and the volume stays at maximum. `--volume=software` makes the phone's AVRCP volume scale the
+stream instead. That costs about one bit at half volume on a 32-bit stream, and it avoids fighting
+`micd`, which already owns the amplifier gain for the assistant.
+
+### Pairing needs trust
+
+A phone that pairs but never connects shows up as `profiles/audio/a2dp.c:auth_cb() Access denied`.
+Marking it trusted fixes it: `bluetoothctl trust <MAC>`. Worth automating for whatever pairs next.
