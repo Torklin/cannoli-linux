@@ -610,3 +610,29 @@ sounds about like SBC, because both end up at a similar rate. Getting past it ne
 hardware, not different software.
 
 The stock btbridge was restored afterwards and the unit plays again.
+
+## Wi-Fi off does not fix it either (2026-12-13)
+
+Because btmtksdio shares one SDIO bus and one radio between Bluetooth and Wi-Fi, and a MediaTek patch
+notes that aggregation matters "especially while running Bluetooth concurrently", the next test was
+to take Wi-Fi down for a minute and watch the phone's drop counter.
+
+| condition | drops | bitrate |
+|---|---|---|
+| SBC, Wi-Fi up | 0 | ~328 kbit/s |
+| LHDC, Wi-Fi up | ~44 per second | 400 |
+| LHDC, Wi-Fi down | ~30 per second | 400 |
+
+Turning Wi-Fi off cut the loss by about a third and changed nothing else: the bitrate stayed at 400
+and packets kept disappearing. So the shared bus is a contributing factor, not the cause.
+
+The picture that fits every measurement: this Bluetooth path carries roughly 330-350 kbit/s cleanly.
+SBC sits just under that (zero drops), LHDC's lowest tier is 400 (drops), and since 400 is LHDC's
+floor, ABR has nowhere lower to go and simply stays there. Nothing above the chip changes it - the
+relay was tuned both ways without effect, and taking Wi-Fi away does not help either.
+
+That is the end of the audio quality question for this unit: LHDC v5 works, and sounds like SBC,
+because the radio path cannot feed it more than SBC needs.
+
+Wi-Fi was restored automatically (wpa_supplicant + udhcpc; /etc being read-only makes udhcpc's
+resolv.conf write fail, harmless).
