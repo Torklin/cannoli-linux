@@ -705,3 +705,33 @@ is on the read-only squashfs anyway.
 
 Conclusion: the ~400 kbit/s ceiling is the combo chip's firmware, not anything Linux above it. All of
 it - codecs, bridge, phone settings, both drivers, SDIO, coexistence - has now been checked or read.
+
+## Trying another firmware image (2026-12-13)
+
+MediaTek's public firmware for this chip is `mediatek/mt7663pr2h.bin` (the vendor driver builds the file
+name as `mt_%04x_patch_e%x_hdr.bin`, which is where `/lib/firmware/mt7663_patch_e2_hdr.bin` comes from).
+Two public variants exist, and both are older than the unit's:
+
+| image | size | build |
+|---|---|---|
+| the unit's | 278 558 | `2605082022c397f`, 2026-05 |
+| `mt7663pr2h.bin` | 278 558 | `7663e2ccn04`, 2020-06 |
+| `mt7663pr2h_rebb.bin` | 209 230 | `7663e2-1802`, 2019-09 |
+
+The unit's file is the newest, and it is the same size as the 2020 one, so the two are builds of the same
+image. `mt7663pr2h_rebb.bin` is a different baseband revision and much smaller.
+
+Trying `_rebb` anyway, to have it measured rather than assumed: copied `/lib/firmware` to `/tmp`, put the
+alternative blob in place, `mount --bind` over `/lib/firmware`, then `rmmod btmtksdio` / `insmod`, with a
+watchdog to restore after four minutes. **The unit rebooted** while the driver loaded the image - the
+mismatched firmware took the chip down - and came back by itself, because the real firmware is on the
+read-only squashfs and a reboot is all it takes to restore it. The stock stack was up again within a
+minute and the phone reconnected.
+
+So the mechanism for swapping a firmware image works (bind-mount plus a driver reload), but there is
+nothing newer to put there, and the one older variant that exists crashes the chip. Firmware is not a
+lever on this unit.
+
+The image file, incidentally, has no tunable tables: entropy 6.54 bits/byte (not compressed), 289
+printable strings and none of them about A2DP, coexistence, ACL buffers or priorities - it is code, and
+changing it would mean reverse-engineering ARM by hand.
