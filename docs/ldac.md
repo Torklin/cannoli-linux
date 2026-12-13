@@ -657,3 +657,51 @@ not have.
 
 Speaker-side work is complete: LHDC v5 is implemented, plays cleanly, and cannot be made to sound
 better by anything on this side of the link.
+
+## The vendor sources and the coexistence control (2026-12-13, final)
+
+Amazon's 6.5.7.1 drop turned out to carry far more than the kernel: unpacking `platform.tar` gives
+
+* `kernel/mediatek/5.4/` - the tree the unit's modules are built against;
+* `vendor/amazon/bluetooth/mediatek/mt76xx/driver/mt76x3/sdio/` - **the vendor Bluetooth driver's
+  source** (`btmtk_sdio.c`, 202 KB, plus `btmtk_main.c`, `btmtk_drv.h`, `btif_audio_ts.c`, ...);
+* `vendor/amazon/wlan/mediatek/driver/mt76x3/` - **the Wi-Fi driver's source**, 100 C files.
+
+So the "no Bluetooth sources" note in the sibling project's docs applies to the stack (`net/bluetooth`),
+not to the driver. Everything needed to reason about the radio path is public (GPL), and to patch it
+one needs the two drops plus the unit's `.config` and `Module.symvers`.
+
+What reading it settled:
+
+* `MTK_RXDATA_SIZE` is 2000: one SDIO frame carries up to that many bytes and
+  `btmtk_sdio_process_int_status()` walks **every** HCI packet inside it, so the receive path already
+  batches - it is not one packet per interrupt;
+* the driver never sets an SDIO clock, and `mmc0` runs at **200 MHz, 4 bits** while audio needs 55 KB/s
+  - the bus is at 0.05% of its capability;
+* there is no workqueue in the receive path (`queue_work`/`schedule_work`/`tasklet`: none), so all the
+  SDIO work happens in the interrupt handler - which is what MediaTek's mainline batching commit was
+  about, but at 200 MHz that cost is microseconds per interrupt.
+
+**The coexistence control.** The MT7663 has hardware TDD Wi-Fi/Bluetooth coexistence programmed through
+WMT. The vendor Wi-Fi driver exposes its state on a live unit with `iwpriv wlan0 driver "COEX_CONTROL 129"`
+(`COEX_CMD_GET_INFO`), which prints:
+
+```
+CFG CoexIsoCtrl   : 0
+CFG CoexModeCtrl  : 0
+Rx BA Size        : 64
+BT Profile        : A2DP_SINK
+Protection Type   : CTS
+InBand ARB mode   : ...
+OutBand ARB mode  : ...
+```
+
+The syntax comes from `gl_wext_priv.c` and `nic_cmd_event.h` in the drop: `CMD_COEX_CONTROL` is
+`COEX_CONTROL`, subcommands `COEX_CMD_GET_ISO_DETECT` 0x80 and `COEX_CMD_GET_INFO` 0x81; the only
+set commands are 0x00 and 0x01, both about data RSSI. **The arbitration mode cannot be set from
+userspace** - it comes from firmware and NVRAM. The Wi-Fi driver does read `/lib/firmware/wifi.cfg` at
+init (plain `Key value` lines like `LdpcTx 1`), but no coex key is parsed from it, and `/lib/firmware`
+is on the read-only squashfs anyway.
+
+Conclusion: the ~400 kbit/s ceiling is the combo chip's firmware, not anything Linux above it. All of
+it - codecs, bridge, phone settings, both drivers, SDIO, coexistence - has now been checked or read.
