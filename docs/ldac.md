@@ -767,3 +767,34 @@ printf "iw dev wlan0 link; ...\r" > /dev/ttyACM0     # and read with: timeout 10
 ```
 
 The account on the laptop needed `uucp` membership (or `chmod 666 /dev/ttyACM0`) to open the device.
+
+## aptX HD now decodes (2026-12-13)
+
+While testing whether the link really tops out near 400 kbit/s, the answer turned out to be no - and
+the reason was on our side.
+
+**The measurement that settled it.** With a LineageOS phone sending aptX HD (576 kbit/s, 48 kHz,
+24 bit, 9 ms packets) the phone reported `Packet counts (expected/dropped): 11391 / 0` over a hundred
+seconds: **zero dropped packets at 576 kbit/s**. So the radio path carries well over 400; the LHDC
+plateau is LHDC's own doing (its lowest tier is 400 and its ABR stops there), not a property of the
+link.
+
+**Why aptX HD was silent at first.** bluealsad was built with `/* #undef WITH_LIBFREEAPTX */`, so
+`codec-aptx.c` compiled the legacy branch - `aptxhdbtdec_decodestereo()` from openaptx - which failed
+on most packets (`Apt-X decoding error: No error information`), leaving music mixed with hiss. bluealsa
+5.0 has a second, native branch behind `WITH_LIBOPENAPTX || WITH_LIBFREEAPTX` that calls
+`aptx_decode_sync()` directly, and that one works:
+
+```
+./configure --enable-aac --enable-aptx --enable-aptx-hd --enable-lhdc \
+    --with-libfreeaptx --enable-payloadcheck
+```
+
+The rebuilt daemon links `libfreeaptx.so.0` (already in Alpine's image) instead of the openaptx
+wrapper, and aptX HD then plays with `decode errors: 0` and 1132 packets per 10 s.
+
+**In the image.** `/usr/bin/bluealsad` is now that build (840 384 bytes, sha256 725f3feed59cd367...),
+flashed and verified after reboot. `libaptx.so` is still there but no longer used by the daemon.
+
+So the unit now has, by measured bitrate: aptX HD 576, LHDC v5 400, aptX 352, SBC 328 - and aptX HD is
+the best of them.
