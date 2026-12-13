@@ -636,3 +636,24 @@ because the radio path cannot feed it more than SBC needs.
 
 Wi-Fi was restored automatically (wpa_supplicant + udhcpc; /etc being read-only makes udhcpc's
 resolv.conf write fail, harmless).
+
+## Close range and a fresh connection: still 400 (2026-12-13, closed)
+
+Final check of the "is it the air" question. With the phone against the speaker and a fresh
+connection - so ABR evaluates a clean link from scratch - the stream is 2004 packets in 20 s, about
+405 kbit/s, and the decoder reports **zero conceal events**: the audio arrives whole, no gaps.
+
+So the 400 kbit/s is not a response to loss. It is where the phone's LHDC starts, and it does not
+probe upward from there. Two separate facts, which earlier got mixed together:
+
+* **the link is fine at 400** - no concealment, clean sound, even at normal distance;
+* **the phone will not go above 400** - its ABR floor, and neither Codecobo (target 900, Shizuku
+  running) nor a reconnect makes it start higher.
+
+That is why LHDC sounds like SBC: not because the speaker loses data, but because the phone encodes
+LHDC at roughly the rate SBC already uses. Raising it needs a patched Bluetooth stack on the phone
+(`su -c lhdc-mode 900` from prithic05/android17-lhdc-v5-universal), i.e. root, which this Pixel does
+not have.
+
+Speaker-side work is complete: LHDC v5 is implemented, plays cleanly, and cannot be made to sound
+better by anything on this side of the link.
