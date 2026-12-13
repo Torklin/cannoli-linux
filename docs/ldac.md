@@ -735,3 +735,35 @@ lever on this unit.
 The image file, incidentally, has no tunable tables: entropy 6.54 bits/byte (not compressed), 289
 printable strings and none of them about A2DP, coexistence, ACL buffers or priorities - it is code, and
 changing it would mean reverse-engineering ARM by hand.
+
+## Three more ideas, checked (2026-12-13)
+
+The suggestions that came up next were a vendor firmware image, SDIO runtime power management, and
+moving the unit's Wi-Fi to 5 GHz. All three are now settled:
+
+**The firmware is already Amazon's.** The unit runs `mt7663_patch_e2_hdr.bin`, build `2605082022c397f`
+(2026-05), which is newer than anything MediaTek publishes (`mt7663pr2h.bin` is 2020-06,
+`mt7663pr2h_rebb.bin` is 2019-09 and a different baseband revision, and loading it reboots the unit).
+
+**SDIO runtime power management does not exist here.** `/sys/bus/sdio/devices/mmc0:0001:2/power/`
+reports `runtime_status: unsupported`, so there is no autosuspend to turn off - the "the chip sleeps
+between bursts" theory has no mechanism on this driver. The firmware-ownership (FW_OWN) handshake is
+the driver's own, not Linux PM.
+
+**5 GHz is not reachable.** The unit's Wi-Fi sits on 2412 MHz, and a full `iw dev wlan0 scan` from the
+unit sees exactly one BSS: the 2.4 GHz one (`74:9d:79:98:0e:22`, SSID `MikroTik-516BA6`). No 5 GHz
+BSSID appears at all, so the Wi-Fi cannot be moved out of the band it shares with Bluetooth. The
+regulatory domain is `country 00` with a 792 byte `regulatory.db`, but 5170-5250 is listed as usable,
+so this is not a missing-domain problem.
+
+### The USB console
+
+Worth writing down, because it is the way back when Wi-Fi goes: the unit exposes a USB CDC ACM console
+(`/dev/ttyACM0` on the host, 921600 8N1). Root logs in with an empty password, so when a Wi-Fi change
+cuts the network, the console restores it:
+
+```
+printf "iw dev wlan0 link; ...\r" > /dev/ttyACM0     # and read with: timeout 10 cat /dev/ttyACM0
+```
+
+The account on the laptop needed `uucp` membership (or `chmod 666 /dev/ttyACM0`) to open the device.
