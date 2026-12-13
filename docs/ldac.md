@@ -525,3 +525,28 @@ a decision made on the phone.
 
 Decision: LHDC v5 is implemented and proven on the unit; the remaining gap is on the phone side and
 would need root/Shizuku or a patched ROM. Not worth pursuing further for a single mono driver.
+
+## The real cause: ABR, because the bridge drops packets (2026-12-13, final)
+
+The phone's own state dump settles it:
+
+```
+LHDC quality mode                : ABR
+LHDC transmission bitrate (Kbps) : 400
+Packet counts (expected/dropped) : 0 / 3785
+```
+
+The bitrate is not chosen, it is **negotiated downward by ABR**: 3785 packets had already been lost,
+so the encoder keeps lowering the rate until the loss stops - which it does at about 400 kbit/s, a
+250 byte frame, 100 packets per second. This explains every earlier observation at once:
+
+* the figure does not move between 96 kHz and 48 kHz - it is a loss-driven equilibrium, not a rate;
+* setting 900 kbps in Codecobo (with Shizuku running, so it really was applied) changes nothing,
+  because ABR pulls it back as soon as the link starts dropping;
+* LDAC behaved the same way, only there the loss was total (zero packets).
+
+So the bottleneck is `btbridge`, the closed userspace relay between /dev/stpbt and /dev/vhci. Nobody
+above it - BlueZ, bluealsa, the codec, the phone - can raise the ceiling.
+
+Practical consequence: on this unit LHDC v5 runs at ~400 kbit/s and sounds roughly like SBC. That is
+the hardware's limit, not a defect of the implementation.
